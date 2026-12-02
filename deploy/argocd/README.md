@@ -17,7 +17,9 @@ In the root app-of-apps, the Postgres Applications use sync-wave `0` and the app
 
 ## Bootstrap manually
 
-Argo CD must already be installed in the `argocd` namespace.
+Argo CD must already be installed in the `argocd` namespace. Run
+`just argocd-login` once to store a CLI session through a background
+port-forward; it defaults to `8090` to avoid the app port-forward on `8080`.
 
 Create the namespaces, the Postgres Secret and the proof token Secret in each target namespace, and apply the cluster-scoped StorageClass:
 

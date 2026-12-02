@@ -265,21 +265,25 @@ Installs Argo CD `v3.6.3` into the `argocd` namespace and waits for the server r
 
 Creates the `staging` and `prod` namespaces, applies the cluster-scoped Postgres StorageClass once, and applies `deploy/argocd/root.yaml`. Create the namespaces first, then the `gridforge-db` and `gridforge-proof-token` Secrets in both namespaces, before running it; the recipe repeats namespace creation safely. See [`ops/runbooks/staging-lifecycle.md`](ops/runbooks/staging-lifecycle.md).
 
+#### `just argocd-login`
+
+Starts a background Argo CD port-forward and logs the `argocd` CLI in with the initial admin password. Default is `localhost:8090`, which avoids the app port-forward on `8080`. Because it logs in to a real address, `argocd app list` and the other `just argocd-*` recipes work without `--port-forward` flags. To use `8080`, run `just argocd-login 8080` and pass the same port to `just argocd-sync <app> 8080`; stop the Argo forward before `just port-forward 8080`.
+
 #### `just argocd-port-forward`
 
 Forwards the Argo CD UI/API in the foreground. `just argocd-port-forward` maps local `8080` to Argo CD; `just argocd-port-forward 8090` maps local `8090`. Open `https://localhost:<port>`. Stop with `Ctrl-C`.
 
 #### `just argocd-port-forward-bg`
 
-Starts the Argo CD UI/API in the background. `just argocd-port-forward-bg 8090` writes the log to `/tmp/gridforge-argocd-port-forward-8090.log`. Stop it with `just argocd-port-forward-stop 8090`.
+Starts the Argo CD UI/API in the background. `just argocd-port-forward-bg 8090` writes the log to `/tmp/gridforge-argocd-port-forward-8090.log`. Stop it with `just argocd-port-forward-stop 8090`. `just argocd-login` uses this recipe.
 
 #### `just argocd-sync`
 
-Syncs one Argo CD Application through the local port-forward. Use it for prod promotion changes or to force a staging sync.
+Syncs one Argo CD Application through the local port-forward. Run `just argocd-login` once with the same port first. The optional second argument is the local Argo port (default `8090`): `just argocd-sync gridforge-prod 8080`.
 
 #### `just proof-rerun`
 
-Syncs `gridforge-staging`, which re-runs the PostSync proof Job and posts the `prove/staging` GitHub commit status.
+Syncs `gridforge-staging`, which re-runs the PostSync proof Job and posts the `prove/staging` GitHub commit status. Run `just argocd-login` once with the same port first.
 
 #### `just build`
 

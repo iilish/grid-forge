@@ -45,13 +45,23 @@ kubectl config current-context
 
 `k3d cluster stop/start` keeps the context. `just cluster-down` removes it.
 
-## Install Argo CD
+## Install Argo CD and log in
 
 ```bash
 just argocd-install
+just argocd-login
 ```
 
-Read the initial admin password with:
+`just argocd-login` starts a background Argo CD port-forward on `8090` and
+stores the CLI session. Because it logs in to a real address, `argocd app list`
+and the `just argocd-*` recipes work without `--port-forward` flags.
+
+`8090` avoids `8080`, which `just port-forward` uses for the staging app. If you
+prefer `8080`, run `just argocd-login 8080` and pass `8080` to
+`just argocd-sync`/`just proof-rerun`; stop the Argo port-forward before
+`just port-forward 8080`.
+
+If you need the initial admin password for the UI, read it with:
 
 ```bash
 kubectl -n argocd get secret argocd-initial-admin-secret \
