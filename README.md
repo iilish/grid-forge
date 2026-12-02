@@ -243,7 +243,19 @@ Forwards a local port to the GridForge Kubernetes service. `just port-forward` m
 
 #### `just cluster-up`
 
-Creates the local k3d cluster used for staging. Requires Docker and k3d. k3d merges kubeconfig and sets the current context to `k3d-gridforge`. The cluster survives Docker restarts while its containers exist; `just cluster-down` deletes it and its volumes.
+Creates the local k3d cluster used for staging. Requires Docker and k3d. k3d merges kubeconfig and sets the current context to `k3d-gridforge`. The cluster survives Docker restarts while its containers exist.
+
+#### `just cluster-stop`
+
+Stops the local k3d cluster without deleting it. Preserves namespaces, Argo CD, secrets, Postgres PVC data, and imported images.
+
+#### `just cluster-start`
+
+Starts the stopped local k3d cluster. Use this after `just cluster-stop`, not `just cluster-up`.
+
+#### `just cluster-down`
+
+Deletes the local k3d cluster and its volumes. This removes Argo CD, namespaces, secrets, and Postgres data. Use only for a clean-slate rebuild.
 
 #### `just argocd-install`
 
@@ -255,7 +267,11 @@ Creates the `staging` and `prod` namespaces, applies the cluster-scoped Postgres
 
 #### `just argocd-port-forward`
 
-Forwards the Argo CD UI/API. `just argocd-port-forward` maps local `8080` to Argo CD; `just argocd-port-forward 8090` maps local `8090`. Open `https://localhost:<port>`.
+Forwards the Argo CD UI/API in the foreground. `just argocd-port-forward` maps local `8080` to Argo CD; `just argocd-port-forward 8090` maps local `8090`. Open `https://localhost:<port>`. Stop with `Ctrl-C`.
+
+#### `just argocd-port-forward-bg`
+
+Starts the Argo CD UI/API in the background. `just argocd-port-forward-bg 8090` writes the log to `/tmp/gridforge-argocd-port-forward-8090.log`. Stop it with `just argocd-port-forward-stop 8090`.
 
 #### `just argocd-sync`
 

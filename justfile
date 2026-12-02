@@ -32,6 +32,14 @@ cluster-up:
 cluster-down:
     k3d cluster delete gridforge
 
+# Stop the local k3d cluster without deleting it
+cluster-stop:
+    k3d cluster stop gridforge
+
+# Start the stopped local k3d cluster
+cluster-start:
+    k3d cluster start gridforge
+
 # Install Argo CD into the k3d cluster
 argocd-install:
     kubectl create namespace argocd --dry-run=client -o yaml | kubectl apply -f -
@@ -49,6 +57,43 @@ argocd-bootstrap:
 # Forward the Argo CD UI/API
 argocd-port-forward local_port="8080":
     kubectl -n argocd port-forward svc/argocd-server "{{local_port}}:443"
+
+# Forward the Argo CD UI/API in the background
+argocd-port-forward-bg local_port="8090":
+    #!/usr/bin/env sh
+    set -eu
+    pidfile="/tmp/gridforge-argocd-port-forward-{{local_port}}.pid"
+    logfile="/tmp/gridforge-argocd-port-forward-{{local_port}}.log"
+    if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+        echo "Argo CD port-forward already running on localhost:{{local_port}}"
+        exit 0
+    fi
+    rm -f "$pidfile"
+    nohup kubectl -n argocd port-forward svc/argocd-server "{{local_port}}:443" </dev/null >"$logfile" 2>&1 &
+    pid=$!
+    echo "$pid" >"$pidfile"
+    sleep 1
+    if kill -0 "$pid" 2>/dev/null; then
+        echo "Argo CD: https://localhost:{{local_port}} (log: $logfile)"
+    else
+        echo "failed to start; see $logfile" >&2
+        rm -f "$pidfile"
+        exit 1
+    fi
+
+# Stop the background Argo CD port-forward
+argocd-port-forward-stop local_port="8090":
+    #!/usr/bin/env sh
+    set -eu
+    pidfile="/tmp/gridforge-argocd-port-forward-{{local_port}}.pid"
+    logfile="/tmp/gridforge-argocd-port-forward-{{local_port}}.log"
+    pid="$(cat "$pidfile" 2>/dev/null || true)"
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || true
+    fi
+    pkill -f "port-forward svc/argocd-server {{local_port}}:443" 2>/dev/null || true
+    rm -f "$pidfile" "$logfile"
+    echo "stopped Argo CD port-forward on localhost:{{local_port}}"
 
 # Sync an Argo CD application through the local port-forward
 argocd-sync app:

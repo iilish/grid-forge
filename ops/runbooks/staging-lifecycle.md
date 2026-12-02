@@ -113,10 +113,14 @@ prod application is manual.
 Argo CD UI:
 
 ```bash
-just argocd-port-forward 8090
+just argocd-port-forward-bg 8090
 ```
 
-Then open `https://localhost:8090`.
+Then open `https://localhost:8090`. Stop it with:
+
+```bash
+just argocd-port-forward-stop 8090
+```
 
 GridForge staging:
 
@@ -150,12 +154,13 @@ This triggers an Argo CD sync, which re-runs the PostSync proof Job.
 ## Stop and start
 
 ```bash
-k3d cluster stop gridforge
-k3d cluster start gridforge
+just cluster-stop
+just cluster-start
 ```
 
 Argo CD resumes syncing after the cluster starts. The Postgres PVC is retained.
-`kubectl` commands fail while the cluster is stopped.
+`kubectl` commands fail while the cluster is stopped. Use `just cluster-start`,
+not `just cluster-up`, after a stop.
 
 ## Delete
 
