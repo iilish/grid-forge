@@ -4,9 +4,9 @@
 
 The Postgres Applications point at `deploy/postgres` on `main`. Staging syncs automatically with self-heal; prod syncs manually. The cluster-scoped `gridforge-postgres` StorageClass is applied once outside these Applications, so they never fight over the same resource.
 
-The app Applications use two sources:
+The app Applications each use one source:
 
-- `gridforge-staging`: chart from `main`, values from `deploy`, automatic sync.
+- `gridforge-staging`: chart and values from `deploy`, automatic sync. The release workflow keeps the chart mirror and complete staging values on `deploy`.
 - `gridforge-prod`: chart and values from `main`, manual sync.
 
 These Applications assume the full Argo CD install, including the API server and UI. A core-only install would break `just argocd-sync` and `just proof-rerun`.

@@ -405,17 +405,17 @@ jobs:
           go install github.com/mikefarah/yq/v4@v4.53.3
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-      - name: Update staging values
+      - name: Update staging values and chart
         env:
           SHA: ${{ github.sha }}
           DIGEST: ${{ needs.build-app.outputs.digest }}
           PROOF_DIGEST: ${{ needs.build-proof.outputs.digest }}
         run: |
           set -euo pipefail
-          mkdir -p deploy-repo/deploy/envs/staging
-          if [ ! -f deploy-repo/deploy/envs/staging/values.yaml ]; then
-            cp main-repo/deploy/envs/staging/values.yaml deploy-repo/deploy/envs/staging/values.yaml
-          fi
+          mkdir -p deploy-repo/deploy/envs/staging deploy-repo/deploy/helm
+          cp main-repo/deploy/envs/staging/values.yaml deploy-repo/deploy/envs/staging/values.yaml
+          rm -rf deploy-repo/deploy/helm/gridforge
+          cp -R main-repo/deploy/helm/gridforge deploy-repo/deploy/helm/gridforge
           yq -i '.image.tag = strenv(SHA) | .image.digest = strenv(DIGEST) | .buildSha = strenv(SHA) | .proof.image.tag = strenv(SHA) | .proof.image.digest = strenv(PROOF_DIGEST)' deploy-repo/deploy/envs/staging/values.yaml
 
       - name: Commit and push staging digest
@@ -424,7 +424,7 @@ jobs:
           cd deploy-repo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add deploy/envs/staging/values.yaml
+          git add deploy/envs/staging/values.yaml deploy/helm/gridforge
           if git diff --cached --quiet; then
             echo "staging values already up to date"
             exit 0
