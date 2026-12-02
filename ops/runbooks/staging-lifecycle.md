@@ -105,8 +105,9 @@ This creates the `staging` and `prod` namespaces if needed, applies the
 cluster-scoped Postgres StorageClass once, and applies the root app-of-apps.
 Argo CD then creates the Postgres and application Applications.
 
-The staging application auto-syncs chart `main` with values from `deploy`. The
-prod application is manual.
+The staging application auto-syncs the chart and values from `deploy`. The
+release workflow mirrors the chart and complete staging values there. The prod
+application syncs the chart and values from `main` manually.
 
 ## Access the services
 

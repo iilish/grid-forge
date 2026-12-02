@@ -360,7 +360,7 @@ gh workflow run release.yml --ref main \
 
 The `verify-existing` job checks the index signature and the per-platform SBOM and vulnerability attestations, then exits. It skips build and promotion.
 
-It builds the app and proof images for `linux/amd64` and `linux/arm64`, pushes them to GHCR by commit SHA, scans both platforms with Trivy, generates per-platform SBOMs, signs keyless with Cosign, and attests the SBOM and vulnerability results. The Trivy gate fails on fixable HIGH or CRITICAL findings; unfixed base-image findings are recorded but do not block. The proof image keeps a time-bound `deploy/proof/.trivyignore.yaml` exception for its stable kubectl binary. On `main` only, it writes the app and proof tags and manifest digests to `deploy/envs/staging/values.yaml` on the `deploy` branch. It never rebuilds an image for promotion.
+It builds the app and proof images for `linux/amd64` and `linux/arm64`, pushes them to GHCR by commit SHA, scans both platforms with Trivy, generates per-platform SBOMs, signs keyless with Cosign, and attests the SBOM and vulnerability results. The Trivy gate fails on fixable HIGH or CRITICAL findings; unfixed base-image findings are recorded but do not block. The proof image keeps a time-bound `deploy/proof/.trivyignore.yaml` exception for its stable kubectl binary. On `main` only, it mirrors the chart and complete staging values to the `deploy` branch, then writes the app and proof tags and manifest digests there. It never rebuilds an image for promotion.
 
 The proof image contains `gridforge-prove`, `prove/registry.tsv` and the environment files. The staging app release runs it as a PostSync Job and posts the `prove/staging` commit status.
 

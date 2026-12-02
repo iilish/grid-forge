@@ -12,16 +12,13 @@ metadata:
     app.kubernetes.io/component: app
 spec:
   project: default
-  sources:
-    - repoURL: https://github.com/iilish/grid-forge.git
-      targetRevision: main
-      path: deploy/helm/gridforge
-      helm:
-        valueFiles:
-          - $values/deploy/envs/staging/values.yaml
-    - repoURL: https://github.com/iilish/grid-forge.git
-      targetRevision: deploy
-      ref: values
+  source:
+    repoURL: https://github.com/iilish/grid-forge.git
+    targetRevision: deploy
+    path: deploy/helm/gridforge
+    helm:
+      valueFiles:
+        - ../../envs/staging/values.yaml
   destination:
     server: https://kubernetes.default.svc
     namespace: staging
