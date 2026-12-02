@@ -115,6 +115,24 @@ proof-rerun port="8090":
     just argocd-port-forward-bg {{port}}
     argocd app sync gridforge-staging --grpc-web
 
+# Run the phase-gate checks via Argo CD
+phase-gate port="8090":
+    just argocd-port-forward-bg {{port}}
+    argocd app sync gridforge-phase-gate --grpc-web
+
+# Deploy a second image, roll back to the current one, and record evidence.
+# Pass --build-sha when the image has no org.opencontainers.image.revision label.
+drill-rollback digest *flags:
+    cargo run -p gridforge-xtask --quiet -- drill-rollback {{digest}} {{flags}}
+
+# Create the prod promotion PR from the current green staging digest
+prod-promote *flags:
+    cargo run -p gridforge-xtask --quiet -- prod-promote {{flags}}
+
+# Sync prod after the promotion PR is merged and wait for prove/prod
+prod-sync *flags:
+    cargo run -p gridforge-xtask --quiet -- prod-sync {{flags}}
+
 # Fast local gate: static checks plus unit and contract tests; no Docker
 check: lint test
 
@@ -122,7 +140,7 @@ check: lint test
 check-full: check test-db
 
 # Static checks; does not run tests
-lint: fmt-check clippy-check contracts-check openapi-check helm-check postgres-check argocd-check prove-lint layering-check
+lint: fmt-check clippy-check contracts-check openapi-check helm-check postgres-check argocd-check phase-gate-check prove-lint layering-check
 
 # Check formatting without changing files
 fmt-check:
@@ -156,6 +174,10 @@ postgres-check:
 # Validate Argo CD application manifests
 argocd-check:
     kubectl kustomize deploy/argocd/apps | kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.32.0
+
+# Validate the phase-gate Job, ServiceAccount and RBAC
+phase-gate-check:
+    kubectl kustomize deploy/phase-gate | kubeconform -strict -summary -kubernetes-version 1.32.0
 
 # Layering scan; fails on violations
 layering-check:

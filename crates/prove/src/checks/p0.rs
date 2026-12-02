@@ -1,14 +1,17 @@
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde_json::Value;
 
 use super::check;
-use crate::model::{Check, CheckError, CheckOutcome, Ctx};
+use crate::model::{Check, CheckError, CheckOutcome, Ctx, HttpResponse};
 
 const DASHBOARD_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -16,6 +19,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 static DATA_BUILD_SHA: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"data-build-sha="([^"]*)""#).expect("data-build-sha pattern is valid")
 });
+
+static SHA256_DIGEST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"sha256:[0-9a-f]{64}").expect("sha256 digest pattern is valid"));
 
 pub(super) fn register(checks: &mut Vec<Check>) {
     checks.push(check!("P0-A1", p0_send_test_event_appears_in_dashboard));
@@ -140,23 +146,253 @@ fn p0_readyz_tracks_database_availability(ctx: &Ctx) -> Result<CheckOutcome, Che
     Ok(CheckOutcome::Pass)
 }
 
-fn p0_staging_and_prod_run_same_digest(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
-    Ok(CheckOutcome::Pending(
-        "needs staging and prod clusters so both running image digests can be compared".to_string(),
-    ))
+fn p0_staging_and_prod_run_same_digest(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
+    let Some(staging_namespace) = kube_namespace(ctx) else {
+        return Ok(CheckOutcome::Pending(
+            "needs staging and prod clusters so both running image digests can be compared"
+                .to_string(),
+        ));
+    };
+    let prod_namespace = ctx
+        .get("PROD_NAMESPACE")
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("prod");
+    let staging_deployment = deployment_name(ctx);
+    let prod_deployment = ctx
+        .get("PROD_DEPLOYMENT")
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("gridforge-prod");
+
+    let staging_digest = deployment_annotation_in(
+        staging_namespace,
+        staging_deployment,
+        "gridforge.io/image-digest",
+    )?;
+    let prod_digest =
+        deployment_annotation_in(prod_namespace, prod_deployment, "gridforge.io/image-digest")?;
+    if staging_digest.is_empty() || prod_digest.is_empty() {
+        return Err(CheckError::new(
+            "staging or prod deployment is missing gridforge.io/image-digest",
+        ));
+    }
+    if staging_digest != prod_digest {
+        return Err(CheckError::new(format!(
+            "staging digest '{staging_digest}' differs from prod digest '{prod_digest}'"
+        )));
+    }
+
+    let staging_image = deployment_image_in(staging_namespace, staging_deployment)?;
+    let prod_image = deployment_image_in(prod_namespace, prod_deployment)?;
+    if !staging_image.ends_with(&format!("@{staging_digest}")) {
+        return Err(CheckError::new(format!(
+            "staging image '{staging_image}' is not pinned to '{staging_digest}'"
+        )));
+    }
+    if !prod_image.ends_with(&format!("@{prod_digest}")) {
+        return Err(CheckError::new(format!(
+            "prod image '{prod_image}' is not pinned to '{prod_digest}'"
+        )));
+    }
+
+    let staging_pod_digest = pod_image_digest(staging_namespace)?;
+    let prod_pod_digest = pod_image_digest(prod_namespace)?;
+    if staging_pod_digest != staging_digest {
+        return Err(CheckError::new(format!(
+            "staging pod imageID digest '{staging_pod_digest}' differs from deployment digest '{staging_digest}'"
+        )));
+    }
+    if prod_pod_digest != prod_digest {
+        return Err(CheckError::new(format!(
+            "prod pod imageID digest '{prod_pod_digest}' differs from deployment digest '{prod_digest}'"
+        )));
+    }
+
+    let repository = github_repo(ctx)?;
+    let staging_values = github_raw(
+        ctx,
+        &format!(
+            "https://raw.githubusercontent.com/{repository}/deploy/deploy/envs/staging/values.yaml"
+        ),
+    )?;
+    let prod_values = github_raw(
+        ctx,
+        &format!(
+            "https://raw.githubusercontent.com/{repository}/main/deploy/envs/prod/values.yaml"
+        ),
+    )?;
+    let staging_values_digest = image_digest_from_values(&staging_values)?;
+    let prod_values_digest = image_digest_from_values(&prod_values)?;
+    if staging_values_digest != staging_digest {
+        return Err(CheckError::new(format!(
+            "staging values digest '{staging_values_digest}' differs from deployment digest '{staging_digest}'"
+        )));
+    }
+    if prod_values_digest != prod_digest {
+        return Err(CheckError::new(format!(
+            "prod values digest '{prod_values_digest}' differs from deployment digest '{prod_digest}'"
+        )));
+    }
+
+    Ok(CheckOutcome::Pass)
 }
 
-fn p0_pr_pipeline_median_under_ten_minutes(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
-    Ok(CheckOutcome::Pending(
-        "needs GitHub Actions history (the last 10 completed PR runs) to compute the median"
-            .to_string(),
-    ))
+fn p0_pr_pipeline_median_under_ten_minutes(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
+    if github_token(ctx).is_none() {
+        return Ok(CheckOutcome::Pending(
+            "GH_TOKEN with Actions read is required to load the last 10 completed PR runs"
+                .to_string(),
+        ));
+    }
+    let repository = github_repo(ctx)?;
+    let url = format!(
+        "{}/repos/{repository}/actions/runs?event=pull_request&status=completed&per_page=50",
+        github_api_url(ctx)
+    );
+    let json = github_json(ctx, &url)?;
+    let runs = json
+        .get("workflow_runs")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CheckError::new("GitHub Actions response has no workflow_runs array"))?;
+
+    let now = Utc::now();
+    let mut durations = Vec::new();
+    for run in runs {
+        let conclusion = run.get("conclusion").and_then(Value::as_str).unwrap_or("");
+        if conclusion == "cancelled" {
+            continue;
+        }
+        let Some(created_at) = run.get("created_at").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(updated_at) = run.get("updated_at").and_then(Value::as_str) else {
+            continue;
+        };
+        let created_at = parse_utc(created_at, "workflow run created_at")?;
+        let updated_at = parse_utc(updated_at, "workflow run updated_at")?;
+        if now.signed_duration_since(created_at) > chrono::Duration::days(30) {
+            continue;
+        }
+        let seconds = updated_at.signed_duration_since(created_at).num_seconds();
+        if seconds < 0 {
+            continue;
+        }
+        let seconds = seconds as f64;
+        durations.push(seconds);
+        record_metric(ctx, "pr_run_duration_s", seconds)?;
+        if durations.len() == 10 {
+            break;
+        }
+    }
+
+    if durations.len() < 10 {
+        return Ok(CheckOutcome::Pending(format!(
+            "need 10 completed pull_request runs from the last 30 days; found {}",
+            durations.len()
+        )));
+    }
+
+    let median = median(&mut durations);
+    record_metric(ctx, "pr_median_s", median)?;
+    if median > 600.0 {
+        return Err(CheckError::new(format!(
+            "PR pipeline median is {median:.0} s, above the 600 s threshold"
+        )));
+    }
+
+    Ok(CheckOutcome::Pass)
 }
 
-fn p0_merge_to_staging_lead_time_recorded(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
-    Ok(CheckOutcome::Pending(
-        "needs a recorded merge-to-staging Argo CD sync for the current main revision".to_string(),
-    ))
+fn p0_merge_to_staging_lead_time_recorded(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
+    if kube_namespace(ctx).is_none() {
+        return Ok(CheckOutcome::Pending(
+            "needs a recorded merge-to-staging Argo CD sync for the current main revision"
+                .to_string(),
+        ));
+    }
+
+    let deployment = deployment_name(ctx);
+    let build_sha = deployment_annotation(ctx, deployment, "gridforge.io/build-sha")?;
+    if build_sha.is_empty() {
+        return Err(CheckError::new(
+            "staging deployment is missing gridforge.io/build-sha",
+        ));
+    }
+    if let Some(head_sha) = ctx.get("HEAD_SHA").filter(|value| !value.trim().is_empty())
+        && head_sha != build_sha
+    {
+        return Err(CheckError::new(format!(
+            "HEAD_SHA '{head_sha}' differs from staging build SHA '{build_sha}'"
+        )));
+    }
+
+    let argo_namespace = ctx
+        .get("ARGOCD_NAMESPACE")
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("argocd");
+    let argo_app = ctx
+        .get("PROVE_ARGO_APP")
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("gridforge-staging");
+    let application = kubectl(&[
+        "get",
+        "application",
+        argo_app,
+        "-n",
+        argo_namespace,
+        "-o",
+        "json",
+    ])?;
+    let application: Value = serde_json::from_str(&application).map_err(|error| {
+        CheckError::new(format!("Argo Application output is not JSON: {error}"))
+    })?;
+
+    let phase = application
+        .pointer("/status/operationState/phase")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if phase != "Succeeded" {
+        return Ok(CheckOutcome::Pending(format!(
+            "no successful Argo sync recorded for '{argo_app}' (phase: {phase})"
+        )));
+    }
+    let health = application
+        .pointer("/status/health/status")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if health != "Healthy" {
+        return Err(CheckError::new(format!(
+            "Argo Application '{argo_app}' is not Healthy (health: {health})"
+        )));
+    }
+    let finished_at = application
+        .pointer("/status/operationState/finishedAt")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CheckError::new("Argo Application has no operationState.finishedAt"))?;
+    let finished_at = parse_utc(finished_at, "Argo sync finishedAt")?;
+
+    let repository = github_repo(ctx)?;
+    let commit_url = format!(
+        "{}/repos/{repository}/commits/{build_sha}",
+        github_api_url(ctx)
+    );
+    let commit = github_json(ctx, &commit_url)?;
+    let committed_at = commit
+        .pointer("/commit/committer/date")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CheckError::new("GitHub commit has no committer date"))?;
+    let committed_at = parse_utc(committed_at, "commit committer date")?;
+    let seconds = finished_at
+        .signed_duration_since(committed_at)
+        .num_seconds();
+    if seconds < 0 {
+        return Err(CheckError::new(format!(
+            "Argo sync finished before commit {build_sha} by {} s",
+            -seconds
+        )));
+    }
+
+    record_metric(ctx, "merge_to_staging_s", seconds as f64)?;
+    Ok(CheckOutcome::Pass)
 }
 
 fn p0_channel_full_drops_are_counted(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
@@ -432,10 +668,258 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn p0_rollback_to_previous_digest_is_recorded(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
-    Ok(CheckOutcome::Pending(
-        "needs two deployed digests and a completed rollback drill".to_string(),
-    ))
+fn p0_rollback_to_previous_digest_is_recorded(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
+    if kube_namespace(ctx).is_none() {
+        return Ok(CheckOutcome::Pending(
+            "needs two deployed digests and a completed rollback drill".to_string(),
+        ));
+    }
+
+    let repository = github_repo(ctx)?;
+    let url = format!(
+        "https://raw.githubusercontent.com/{repository}/deploy/prove/evidence/rollback.json"
+    );
+    let response = github_get(ctx, &url, github_token(ctx))?;
+    if response.status == 404 {
+        return Ok(CheckOutcome::Pending(
+            "no rollback evidence found on the deploy branch".to_string(),
+        ));
+    }
+    if response.status != 200 {
+        return Err(CheckError::new(format!(
+            "GET {url} returned {} ({})",
+            response.status,
+            response.preview()
+        )));
+    }
+
+    let evidence: Value = serde_json::from_str(&response.body)
+        .map_err(|error| CheckError::new(format!("rollback evidence is not JSON: {error}")))?;
+    let from_digest = evidence
+        .get("from_digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CheckError::new("rollback evidence has no from_digest"))?;
+    let to_digest = evidence
+        .get("to_digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CheckError::new("rollback evidence has no to_digest"))?;
+    if !is_sha256(from_digest) || !is_sha256(to_digest) {
+        return Err(CheckError::new(
+            "rollback evidence digests must be full sha256 digests",
+        ));
+    }
+    if from_digest == to_digest {
+        return Err(CheckError::new(
+            "rollback evidence from_digest and to_digest are identical",
+        ));
+    }
+
+    let staging_digest =
+        deployment_annotation(ctx, deployment_name(ctx), "gridforge.io/image-digest")?;
+    if staging_digest.is_empty() {
+        return Err(CheckError::new(
+            "staging deployment is missing gridforge.io/image-digest",
+        ));
+    }
+    if to_digest != staging_digest {
+        return Err(CheckError::new(format!(
+            "rollback evidence to_digest '{to_digest}' differs from current staging digest '{staging_digest}'"
+        )));
+    }
+
+    let started_at = evidence
+        .get("started_at")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CheckError::new("rollback evidence has no started_at"))?;
+    let finished_at = evidence
+        .get("finished_at")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CheckError::new("rollback evidence has no finished_at"))?;
+    let started_at = parse_utc(started_at, "rollback started_at")?;
+    let finished_at = parse_utc(finished_at, "rollback finished_at")?;
+    if finished_at < started_at {
+        return Err(CheckError::new(
+            "rollback evidence finished_at is before started_at",
+        ));
+    }
+    let seconds = evidence
+        .get("seconds")
+        .and_then(Value::as_i64)
+        .or_else(|| {
+            evidence
+                .get("seconds")
+                .and_then(Value::as_f64)
+                .map(|v| v as i64)
+        })
+        .ok_or_else(|| CheckError::new("rollback evidence has no seconds"))?;
+    let computed = finished_at.signed_duration_since(started_at).num_seconds();
+    if (computed - seconds).abs() > 1 {
+        return Err(CheckError::new(format!(
+            "rollback evidence seconds {seconds} does not match timestamps ({computed} s)"
+        )));
+    }
+
+    record_metric(ctx, "rollback_s", seconds as f64)?;
+    Ok(CheckOutcome::Pass)
+}
+
+fn github_get(ctx: &Ctx, url: &str, token: Option<&str>) -> Result<HttpResponse, CheckError> {
+    let authorization = token.map(|token| format!("Bearer {token}"));
+    let mut headers = vec![
+        ("Accept", "application/vnd.github+json"),
+        ("X-GitHub-Api-Version", "2022-11-28"),
+        ("User-Agent", "gridforge-prove"),
+    ];
+    if let Some(value) = authorization.as_deref() {
+        headers.push(("Authorization", value));
+    }
+    ctx.get_url(url, &headers)
+}
+
+fn github_json(ctx: &Ctx, url: &str) -> Result<Value, CheckError> {
+    let response = github_get(ctx, url, github_token(ctx))?;
+    if response.status != 200 {
+        return Err(CheckError::new(format!(
+            "GET {url} returned {} ({})",
+            response.status,
+            response.preview()
+        )));
+    }
+    serde_json::from_str(&response.body)
+        .map_err(|error| CheckError::new(format!("GET {url} returned invalid JSON: {error}")))
+}
+
+fn github_raw(ctx: &Ctx, url: &str) -> Result<String, CheckError> {
+    let response = github_get(ctx, url, github_token(ctx))?;
+    if response.status != 200 {
+        return Err(CheckError::new(format!(
+            "GET {url} returned {} ({})",
+            response.status,
+            response.preview()
+        )));
+    }
+    Ok(response.body)
+}
+
+fn github_token(ctx: &Ctx) -> Option<&str> {
+    ctx.get("GH_TOKEN").filter(|value| !value.trim().is_empty())
+}
+
+fn github_repo(ctx: &Ctx) -> Result<&str, CheckError> {
+    ctx.get("GH_REPO")
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| CheckError::new("GH_REPO is required for GitHub checks"))
+}
+
+fn github_api_url(ctx: &Ctx) -> &str {
+    ctx.get("GITHUB_API_URL")
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("https://api.github.com")
+}
+
+fn parse_utc(value: &str, label: &str) -> Result<DateTime<Utc>, CheckError> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|value| value.with_timezone(&Utc))
+        .map_err(|error| CheckError::new(format!("{label} is not RFC3339: {error}")))
+}
+
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(|left, right| {
+        left.partial_cmp(right)
+            .expect("workflow durations are finite")
+    });
+    let middle = values.len() / 2;
+    if values.len().is_multiple_of(2) {
+        (values[middle - 1] + values[middle]) / 2.0
+    } else {
+        values[middle]
+    }
+}
+
+fn record_metric(ctx: &Ctx, name: &str, value: f64) -> Result<(), CheckError> {
+    let path = repo_root()
+        .join("prove")
+        .join("results")
+        .join("metrics.tsv");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            CheckError::new(format!("failed to create {}: {error}", parent.display()))
+        })?;
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|error| CheckError::new(format!("failed to open {}: {error}", path.display())))?;
+    let environment = ctx.get("GP_ENV").unwrap_or("local");
+    writeln!(
+        file,
+        "{}\t{}\t{}\t{}",
+        Utc::now().to_rfc3339(),
+        environment,
+        name,
+        value
+    )
+    .map_err(|error| CheckError::new(format!("failed to write {}: {error}", path.display())))?;
+    Ok(())
+}
+
+fn image_digest_from_values(body: &str) -> Result<String, CheckError> {
+    let mut in_image = false;
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if !line.starts_with(' ') && !line.starts_with('\t') {
+            in_image = trimmed == "image:";
+            continue;
+        }
+        if !in_image {
+            continue;
+        }
+        let Some(value) = trimmed.strip_prefix("digest:") else {
+            continue;
+        };
+        let digest = value
+            .trim()
+            .trim_matches(|character| character == '"' || character == '\'');
+        if !is_sha256(digest) {
+            return Err(CheckError::new(format!(
+                "values image.digest '{digest}' is not a full sha256 digest"
+            )));
+        }
+        return Ok(digest.to_string());
+    }
+    Err(CheckError::new("values file has no image.digest"))
+}
+
+fn pod_image_digest(namespace: &str) -> Result<String, CheckError> {
+    let pod = app_pod(namespace)?;
+    let image_id = kubectl(&[
+        "get",
+        "pod",
+        &pod,
+        "-n",
+        namespace,
+        "-o",
+        "jsonpath={.status.containerStatuses[0].imageID}",
+    ])?;
+    digest_from_text(&image_id).ok_or_else(|| {
+        CheckError::new(format!(
+            "pod '{pod}' imageID '{image_id}' has no sha256 digest"
+        ))
+    })
+}
+
+fn digest_from_text(value: &str) -> Option<String> {
+    SHA256_DIGEST
+        .find(value)
+        .map(|digest| digest.as_str().to_string())
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 71
+        && SHA256_DIGEST
+            .find(value)
+            .is_some_and(|digest| digest.start() == 0 && digest.end() == value.len())
 }
 
 fn expected_build_sha(ctx: &Ctx) -> Option<&str> {
@@ -457,6 +941,14 @@ fn deployment_name(ctx: &Ctx) -> &str {
 fn deployment_annotation(ctx: &Ctx, deployment: &str, key: &str) -> Result<String, CheckError> {
     let namespace = kube_namespace(ctx)
         .ok_or_else(|| CheckError::new("KUBE_NAMESPACE is required for cluster checks"))?;
+    deployment_annotation_in(namespace, deployment, key)
+}
+
+fn deployment_annotation_in(
+    namespace: &str,
+    deployment: &str,
+    key: &str,
+) -> Result<String, CheckError> {
     let path = format!(
         "jsonpath={{.metadata.annotations.{}}}",
         key.replace('.', "\\.")
@@ -475,6 +967,10 @@ fn deployment_annotation(ctx: &Ctx, deployment: &str, key: &str) -> Result<Strin
 fn deployment_image(ctx: &Ctx, deployment: &str) -> Result<String, CheckError> {
     let namespace = kube_namespace(ctx)
         .ok_or_else(|| CheckError::new("KUBE_NAMESPACE is required for cluster checks"))?;
+    deployment_image_in(namespace, deployment)
+}
+
+fn deployment_image_in(namespace: &str, deployment: &str) -> Result<String, CheckError> {
     kubectl(&[
         "get",
         "deployment",
@@ -716,4 +1212,41 @@ fn docker(container: &str, action: &str) -> Result<(), CheckError> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn median_handles_even_and_odd_lengths() {
+        assert_eq!(median(&mut [4.0, 1.0, 3.0]), 3.0);
+        assert_eq!(median(&mut [4.0, 1.0, 3.0, 2.0]), 2.5);
+    }
+
+    #[test]
+    fn reads_the_top_level_image_digest_from_values() {
+        let values = r#"
+image:
+  repository: ghcr.io/iilish/grid-forge
+  tag: abc
+  digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+proof:
+  image:
+    digest: "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+"#;
+        let digest = image_digest_from_values(values).expect("digest");
+        assert_eq!(
+            digest,
+            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        );
+    }
+
+    #[test]
+    fn rejects_short_digests() {
+        assert!(!is_sha256("sha256:abc"));
+        assert!(is_sha256(
+            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        ));
+    }
 }
