@@ -1,14 +1,19 @@
 image:
   repository: ghcr.io/iilish/grid-forge
-  tag: 86909e90dfc4a32eff6f28df8e690863b2912e02
-  digest: "sha256:39c83d861194fba648bbc3945db1d2390fd0b486b286ebdc63c8451afb0df8ee"
-buildSha: 86909e90dfc4a32eff6f28df8e690863b2912e02
+  tag: fb9fa1af9df0ca4eaaf042f6277c7b5a268c00a4
+  digest: "sha256:b01310ed3f69be91bbcdd6d74683aa050cd8c0c0a0d0a2bd76568dbbe6481241"
+buildSha: fb9fa1af9df0ca4eaaf042f6277c7b5a268c00a4
 orgId: "00000000-0000-0000-0000-000000000001"
 database:
   existingSecret: gridforge-db
   existingSecretKey: database-url
 logFilter: "info,gridforge=debug"
 proof:
+  enabled: true
+  env: staging
+  checkName: prove/staging
+  only: "P0-A1,P0-A2,P0-A3,P0-S1,P0-S2,P0-S3,P0-S4,P0-S5,P0-S6"
   image:
-    tag: 86909e90dfc4a32eff6f28df8e690863b2912e02
-    digest: sha256:0918ae7091fa75fcc2c5b3e37b06944b991d089938e6f42e2d198f6bf6682521
+    repository: ghcr.io/iilish/grid-forge-proof
+    tag: fb9fa1af9df0ca4eaaf042f6277c7b5a268c00a4
+    digest: "sha256:ad096f5be4d65d688c7824b0aee5ae5a047e350fbc2d392498b249de33589b54"
