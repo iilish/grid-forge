@@ -416,6 +416,9 @@ jobs:
           cp main-repo/deploy/envs/staging/values.yaml deploy-repo/deploy/envs/staging/values.yaml
           rm -rf deploy-repo/deploy/helm/gridforge
           cp -R main-repo/deploy/helm/gridforge deploy-repo/deploy/helm/gridforge
+          rm -rf deploy-repo/deploy/phase-gate
+          cp -R main-repo/deploy/phase-gate deploy-repo/deploy/phase-gate
+          PROOF_IMAGE_REF="ghcr.io/iilish/grid-forge-proof@${PROOF_DIGEST}" yq -i '.spec.template.spec.containers[0].image = strenv(PROOF_IMAGE_REF)' deploy-repo/deploy/phase-gate/job.yaml
           yq -i '.image.tag = strenv(SHA) | .image.digest = strenv(DIGEST) | .buildSha = strenv(SHA) | .proof.image.tag = strenv(SHA) | .proof.image.digest = strenv(PROOF_DIGEST)' deploy-repo/deploy/envs/staging/values.yaml
 
       - name: Commit and push staging digest
@@ -424,7 +427,7 @@ jobs:
           cd deploy-repo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add deploy/envs/staging/values.yaml deploy/helm/gridforge
+          git add deploy/envs/staging/values.yaml deploy/helm/gridforge deploy/phase-gate
           if git diff --cached --quiet; then
             echo "staging values already up to date"
             exit 0

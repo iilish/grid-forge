@@ -162,6 +162,61 @@ just proof-rerun
 
 This triggers an Argo CD sync, which re-runs the PostSync proof Job.
 
+## Promote staging to prod
+
+After staging is healthy and `prove/staging` is green:
+
+```bash
+just prod-promote
+```
+
+This creates the prod promotion PR. Review and merge it; its title contains
+`[skip ci]` so no image is rebuilt. Then deploy prod:
+
+```bash
+just prod-sync
+```
+
+`prod-sync` syncs `gridforge-prod` through Argo CD, waits for health and sync,
+and polls `prove/prod`. Both commands support `--dry-run`. Run
+`just argocd-login` before `prod-sync`.
+
+## Run the phase gate
+
+Run the phase gate after prod is synced and `prove/prod` is green:
+
+```bash
+just phase-gate
+```
+
+This syncs `gridforge-phase-gate`, which runs `P0-A4`, `P0-A5`, `P0-A6` and
+`P0-R1` and posts the `prove/phase-gate` commit status. Before the rollback
+drill, `P0-R1` stays pending, which is expected. The Job is deleted after 600
+seconds; inspect it with:
+
+```bash
+kubectl -n staging get jobs
+kubectl -n staging logs job/gridforge-phase-gate
+```
+
+## Rollback drill
+
+The drill needs a second app digest that is already built and signed. It does
+not need a new merge:
+
+```bash
+just drill-rollback sha256:<second-digest>
+```
+
+The drill switches staging to the second digest, waits for Argo to sync and
+become healthy, restores the original digest, waits again, and commits
+`prove/evidence/rollback.json` to `deploy`. Pass `--build-sha <sha>` if the
+image has no `org.opencontainers.image.revision` label.
+
+The drill needs git push access to `deploy`, plus `crane` and `yq`. After it
+finishes, re-run `just phase-gate` so `P0-R1` verifies the evidence and records
+`rollback_s`.
+
 ## Stop and start
 
 ```bash

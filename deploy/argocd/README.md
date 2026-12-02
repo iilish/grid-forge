@@ -8,12 +8,13 @@ The app Applications each use one source:
 
 - `gridforge-staging`: chart and values from `deploy`, automatic sync. The release workflow keeps the chart mirror and complete staging values on `deploy`.
 - `gridforge-prod`: chart and values from `main`, manual sync.
+- `gridforge-phase-gate`: phase-gate Job manifests from `deploy`, manual sync, sync-wave `2`. Run it with `just phase-gate` after prod promotion.
 
 These Applications assume the full Argo CD install, including the API server and UI. A core-only install would break `just argocd-sync` and `just proof-rerun`.
 
 Each app release runs a PostSync Helm hook Job that invokes the proof runner and posts a GitHub commit status. The Job needs the `gridforge-proof-token` Secret in the target namespace.
 
-In the root app-of-apps, the Postgres Applications use sync-wave `0` and the app Applications use sync-wave `1`, so Argo waits for the Postgres Applications to become healthy before syncing the app Applications. Inside the app Application, the migration Job runs as a `PreSync` hook and the proof Job as a `PostSync` hook.
+In the root app-of-apps, the Postgres Applications use sync-wave `0`, the app Applications use sync-wave `1`, and the phase-gate Application uses sync-wave `2`. Argo waits for earlier waves to become healthy before syncing later ones. Inside the app Application, the migration Job runs as a `PreSync` hook and the proof Job as a `PostSync` hook.
 
 ## Bootstrap manually
 
@@ -52,5 +53,4 @@ Then apply the root app-of-apps:
 kubectl apply -f deploy/argocd/root.yaml
 ```
 
-The root Application creates the Postgres and app Applications. The phase-gate
-Application is added separately when the phase gate is wired.
+The root Application creates the Postgres, app and phase-gate Applications. The phase-gate Application is manual sync, so creating it does not run the gate; run `just phase-gate` after prod promotion.

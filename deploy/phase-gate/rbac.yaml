@@ -1,0 +1,33 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gridforge-phase-gate
+  labels:
+    app.kubernetes.io/part-of: gridforge
+    app.kubernetes.io/component: phase-gate
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gridforge-phase-gate
+  labels:
+    app.kubernetes.io/part-of: gridforge
+    app.kubernetes.io/component: phase-gate
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: gridforge-phase-gate
+subjects:
+  - kind: ServiceAccount
+    name: gridforge-phase-gate
+    namespace: staging

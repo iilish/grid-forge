@@ -285,6 +285,22 @@ Syncs one Argo CD Application through the local port-forward. Run `just argocd-l
 
 Syncs `gridforge-staging`, which re-runs the PostSync proof Job and posts the `prove/staging` GitHub commit status. Run `just argocd-login` once with the same port first.
 
+#### `just phase-gate`
+
+Syncs `gridforge-phase-gate`, which runs the phase-gate Job after prod promotion and posts the `prove/phase-gate` GitHub commit status. Run it after prod is synced and `prove/prod` is green. The phase-gate set is `P0-A4`, `P0-A5`, `P0-A6` and `P0-R1`; R1 stays pending until the rollback drill writes evidence.
+
+#### `just prod-promote [--dry-run]`
+
+Creates the prod promotion PR from the current green staging digest. It reads the staging values from `origin/deploy`, requires `prove/staging` to be green for that build SHA, and no-ops when prod already runs the same image. The PR changes only prod values and is titled `chore: promote <sha> to prod [skip ci]`, so merging it does not rebuild the image. `--dry-run` prints the plan only. It needs `git` push access and an authenticated `gh`.
+
+#### `just prod-sync [--dry-run] [--timeout <secs>]`
+
+Syncs `gridforge-prod` through Argo CD after the promotion PR is merged, waits for health and sync, then polls the `prove/prod` commit status for the prod build SHA. It exits non-zero on proof failure or timeout. The default timeout is 600 seconds. Run `just argocd-login` first. `--dry-run` prints the prod values and the current `prove/prod` status only.
+
+#### `just drill-rollback <second-digest>`
+
+Runs the operator-side rollback drill. It switches staging to the second app digest, waits for Argo to sync and become healthy, restores the original digest, waits again, and commits `prove/evidence/rollback.json` to `deploy`. Pass `--build-sha <sha>` when the second image has no `org.opencontainers.image.revision` label. The drill needs git push access to `deploy`, `crane`, `yq`, and kubectl. Re-run `just phase-gate` afterwards to record `P0-R1`.
+
 #### `just build`
 
 Builds every workspace member with `cargo build --workspace`. Runs build scripts, including Protobuf code generation for `gridforge-contracts`. Success: exit code 0 and `target/debug/` contains the generated code and binaries. It does not run tests.
@@ -331,6 +347,7 @@ Runs static checks without modifying files:
 - `helm lint` and `kubeconform` for the chart (`just helm-check`)
 - `kubeconform` for the Postgres manifest (`just postgres-check`)
 - `kubeconform` for the Argo CD Applications (`just argocd-check`)
+- `kubeconform` for the phase-gate Job and RBAC (`just phase-gate-check`)
 - `just prove-lint`
 - `cargo xtask check-layering` (fails on violations)
 
@@ -347,6 +364,10 @@ Renders `deploy/postgres` with Kustomize and validates the StatefulSet, Service 
 #### `just argocd-check`
 
 Renders `deploy/argocd/apps` with Kustomize and validates the Argo CD Application manifests. The Application CRD schema is skipped because it is not part of the Kubernetes core schemas. It does not install anything into a cluster.
+
+#### `just phase-gate-check`
+
+Renders `deploy/phase-gate` with Kustomize and validates the phase-gate Job, ServiceAccount and RBAC against the Kubernetes 1.32 schema. It does not install anything into a cluster.
 
 #### Release workflow
 
@@ -366,7 +387,7 @@ The `verify-existing` job checks the index signature and the per-platform SBOM a
 
 It builds the app and proof images for `linux/amd64` and `linux/arm64`, pushes them to GHCR by commit SHA, scans both platforms with Trivy, generates per-platform SBOMs, signs keyless with Cosign, and attests the SBOM and vulnerability results. The Trivy gate fails on fixable HIGH or CRITICAL findings; unfixed base-image findings are recorded but do not block. The proof image keeps a time-bound `deploy/proof/.trivyignore.yaml` exception for its stable kubectl binary. On `main` only, it mirrors the chart and complete staging values to the `deploy` branch, then writes the app and proof tags and manifest digests there. It never rebuilds an image for promotion.
 
-The proof image contains `gridforge-prove`, `prove/registry.tsv` and the environment files. The staging app release runs it as a PostSync Job and posts the `prove/staging` commit status.
+The proof image contains `gridforge-prove`, `prove/registry.tsv` and the environment files. The staging app release runs it as a PostSync Job and posts the `prove/staging` commit status. The separate phase-gate Application runs `P0-A4`, `P0-A5`, `P0-A6` and `P0-R1` after prod promotion and posts `prove/phase-gate`.
 
 After the first publish, make both GHCR packages public: `grid-forge` and `grid-forge-proof`. Before that, cluster pulls need an image pull secret.
 
@@ -418,6 +439,7 @@ crates/{contracts,domain,store,ingest,processor,relay,web,simulator,bench,xtask,
 crates/simulator               gridforge-simulator Envelope v1 load generator
 deploy/helm/gridforge          one chart, per-service values
 deploy/postgres                Postgres StatefulSet, Service and Retain StorageClass
+deploy/phase-gate              phase-gate Job, ServiceAccount and RBAC
 deploy/argocd/apps             Argo CD Applications
 deploy/envs/{staging,prod}     environment values and image digests
 deploy/proof                   proof image with kubectl, cosign and crane

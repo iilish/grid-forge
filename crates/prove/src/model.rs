@@ -103,9 +103,15 @@ impl Ctx {
 
     pub fn get_path(&self, path: &str) -> Result<HttpResponse, CheckError> {
         let url = self.url(path);
-        let mut response = self
-            .agent
-            .get(&url)
+        self.get_url(&url, &[])
+    }
+
+    pub fn get_url(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, CheckError> {
+        let mut request = self.agent.get(url);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut response = request
             .call()
             .map_err(|error| CheckError::new(format!("GET {url}: {error}")))?;
         let status = response.status().as_u16();

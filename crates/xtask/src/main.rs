@@ -1,16 +1,51 @@
+use std::env;
 use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use chrono::Utc;
+use serde_json::{Value, json};
 
 const FORBIDDEN_IN_ADAPTERS: &[&str] = &["sea_orm::", "sqlx::", "gridforge_store::"];
 const FORBIDDEN_IN_APP: &[&str] = &["axum::", "tower::", "sea_orm::", "sqlx::"];
 const FORBIDDEN_IN_STORE: &[&str] = &["anyhow::"];
 const FORBIDDEN_IN_CONFIG: &[&str] = &["anyhow::"];
 
+mod promote;
+
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("check-layering") => check_layering(),
+        Some("drill-rollback") => {
+            let rest: Vec<String> = args.collect();
+            if let Err(error) = drill_rollback(&rest) {
+                eprintln!("drill-rollback failed: {error:#}");
+                std::process::exit(1);
+            }
+        }
+        Some("prod-promote") => {
+            let rest: Vec<String> = args.collect();
+            if let Err(error) = promote::prod_promote(&rest) {
+                eprintln!("prod-promote failed: {error:#}");
+                std::process::exit(1);
+            }
+        }
+        Some("prod-sync") => {
+            let rest: Vec<String> = args.collect();
+            if let Err(error) = promote::prod_sync(&rest) {
+                eprintln!("prod-sync failed: {error:#}");
+                std::process::exit(1);
+            }
+        }
         _ => {
             eprintln!("usage: cargo xtask check-layering");
+            eprintln!("       cargo xtask drill-rollback <sha256:digest> [--build-sha <sha>]");
+            eprintln!("       cargo xtask prod-promote [--dry-run]");
+            eprintln!("       cargo xtask prod-sync [--dry-run] [--timeout <seconds>]");
             std::process::exit(64);
         }
     }
@@ -87,4 +122,354 @@ fn scan_files(paths: &[&str], forbidden: &[&str], layer: &str) -> usize {
     }
 
     count
+}
+
+fn drill_rollback(args: &[String]) -> Result<()> {
+    let mut second_digest = None;
+    let mut build_sha = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--build-sha" => {
+                index += 1;
+                let value = args.get(index).context("--build-sha requires a value")?;
+                build_sha = Some(value.clone());
+            }
+            value if value.starts_with("sha256:") && second_digest.is_none() => {
+                second_digest = Some(value.to_string());
+            }
+            value => bail!("unexpected argument: {value}"),
+        }
+        index += 1;
+    }
+
+    let second_digest = second_digest.context("missing second image digest")?;
+    if !is_digest(&second_digest) {
+        bail!("second digest must be a full sha256 digest");
+    }
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .canonicalize()
+        .context("failed to resolve repository root")?;
+    let namespace = env::var("STAGING_NAMESPACE").unwrap_or_else(|_| "staging".to_string());
+    let deployment =
+        env::var("STAGING_DEPLOYMENT").unwrap_or_else(|_| "gridforge-staging".to_string());
+    let worktree = repo_root.join("target").join("rollback-drill");
+    if worktree.exists() {
+        bail!(
+            "drill worktree already exists at {}; remove it before retrying",
+            worktree.display()
+        );
+    }
+
+    run_in(&repo_root, "git", &["fetch", "origin", "deploy"])?;
+    let worktree_arg = worktree.to_string_lossy().to_string();
+    run_in_owned(
+        &repo_root,
+        "git",
+        &[
+            "worktree".to_string(),
+            "add".to_string(),
+            "--detach".to_string(),
+            worktree_arg,
+            "origin/deploy".to_string(),
+        ],
+    )?;
+
+    let result = drill_in_worktree(
+        &repo_root,
+        &worktree,
+        &namespace,
+        &deployment,
+        &second_digest,
+        build_sha.as_deref(),
+    );
+    match result {
+        Ok(()) => {
+            let _ = run_in_owned(
+                &repo_root,
+                "git",
+                &[
+                    "worktree".to_string(),
+                    "remove".to_string(),
+                    "--force".to_string(),
+                    worktree.to_string_lossy().to_string(),
+                ],
+            );
+            Ok(())
+        }
+        Err(error) => {
+            eprintln!(
+                "drill worktree left at {}; restore the original staging values before retrying",
+                worktree.display()
+            );
+            Err(error)
+        }
+    }
+}
+
+fn drill_in_worktree(
+    repo_root: &Path,
+    worktree: &Path,
+    namespace: &str,
+    deployment: &str,
+    second_digest: &str,
+    build_sha: Option<&str>,
+) -> Result<()> {
+    let values_path = worktree.join("deploy/envs/staging/values.yaml");
+    let original = fs::read(&values_path)
+        .with_context(|| format!("failed to read {}", values_path.display()))?;
+
+    let first_digest = kubectl_value(
+        repo_root,
+        &[
+            "get",
+            "deployment",
+            deployment,
+            "-n",
+            namespace,
+            "-o",
+            "jsonpath={.metadata.annotations.gridforge\\.io/image-digest}",
+        ],
+    )?;
+    let first_sha = kubectl_value(
+        repo_root,
+        &[
+            "get",
+            "deployment",
+            deployment,
+            "-n",
+            namespace,
+            "-o",
+            "jsonpath={.metadata.annotations.gridforge\\.io/build-sha}",
+        ],
+    )?;
+    if first_digest.is_empty() || first_sha.is_empty() {
+        bail!("staging deployment is missing the build SHA or image digest annotation");
+    }
+    if first_digest == second_digest {
+        bail!("second digest equals the current staging digest");
+    }
+
+    let second_sha = match build_sha {
+        Some(sha) => sha.to_string(),
+        None => {
+            let values_arg = values_path.to_string_lossy().to_string();
+            let repository = run_in(
+                worktree,
+                "yq",
+                &["-r", ".image.repository", values_arg.as_str()],
+            )?;
+            let repository = String::from_utf8(repository.stdout)
+                .context("yq repository output is not UTF-8")?
+                .trim()
+                .to_string();
+            if repository.is_empty() {
+                bail!("staging values have no image.repository");
+            }
+            let image = format!("{repository}@{second_digest}");
+            let config = run_in(repo_root, "crane", &["config", &image])
+                .context("failed to read the second image metadata; pass --build-sha")?;
+            let config: Value = serde_json::from_slice(&config.stdout)
+                .context("crane config output is not JSON")?;
+            config
+                .pointer("/config/Labels/org.opencontainers.image.revision")
+                .and_then(Value::as_str)
+                .filter(|sha| !sha.is_empty())
+                .context(
+                    "second image has no org.opencontainers.image.revision label; pass --build-sha",
+                )?
+                .to_string()
+        }
+    };
+
+    set_staging_values(worktree, &values_path, second_digest, &second_sha)?;
+    commit_and_push(
+        worktree,
+        &["deploy/envs/staging/values.yaml"],
+        &format!("chore: rollback drill deploy {second_sha}"),
+    )?;
+    wait_for_digest(repo_root, namespace, deployment, second_digest)?;
+
+    let started_at = Utc::now();
+    fs::write(&values_path, &original)
+        .with_context(|| format!("failed to restore {}", values_path.display()))?;
+    commit_and_push(
+        worktree,
+        &["deploy/envs/staging/values.yaml"],
+        &format!("chore: rollback drill restore {first_sha}"),
+    )?;
+    wait_for_digest(repo_root, namespace, deployment, &first_digest)?;
+    let finished_at = Utc::now();
+    let seconds = finished_at
+        .signed_duration_since(started_at)
+        .num_seconds()
+        .max(0);
+
+    let evidence = json!({
+        "from_digest": second_digest,
+        "to_digest": first_digest,
+        "started_at": started_at.to_rfc3339(),
+        "finished_at": finished_at.to_rfc3339(),
+        "seconds": seconds,
+    });
+    let evidence_path = worktree.join("prove/evidence/rollback.json");
+    if let Some(parent) = evidence_path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    fs::write(
+        &evidence_path,
+        serde_json::to_vec_pretty(&evidence).context("failed to encode evidence")?,
+    )
+    .with_context(|| format!("failed to write {}", evidence_path.display()))?;
+    commit_and_push(
+        worktree,
+        &["prove/evidence/rollback.json"],
+        "chore: record rollback evidence",
+    )?;
+
+    println!(
+        "rollback drill passed: {second_digest} -> {first_digest} in {seconds}s; evidence committed to deploy"
+    );
+    Ok(())
+}
+
+fn set_staging_values(
+    worktree: &Path,
+    values_path: &Path,
+    digest: &str,
+    build_sha: &str,
+) -> Result<()> {
+    let expression = format!(
+        ".image.tag = \"{build_sha}\" | .image.digest = \"{digest}\" | .buildSha = \"{build_sha}\""
+    );
+    let path = values_path.to_string_lossy().to_string();
+    run_in(worktree, "yq", &["-i", expression.as_str(), path.as_str()])?;
+    Ok(())
+}
+
+fn commit_and_push(worktree: &Path, paths: &[&str], message: &str) -> Result<()> {
+    let mut add = vec!["add".to_string()];
+    add.extend(paths.iter().map(|path| path.to_string()));
+    run_in_owned(worktree, "git", &add)?;
+    run_in(
+        worktree,
+        "git",
+        &[
+            "-c",
+            "user.name=gridforge-drill",
+            "-c",
+            "user.email=gridforge-drill@localhost",
+            "commit",
+            "-m",
+            message,
+        ],
+    )?;
+    run_in(worktree, "git", &["push", "origin", "HEAD:deploy"])?;
+    Ok(())
+}
+
+fn wait_for_digest(
+    repo_root: &Path,
+    namespace: &str,
+    deployment: &str,
+    digest: &str,
+) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        let current = kubectl_value(
+            repo_root,
+            &[
+                "get",
+                "deployment",
+                deployment,
+                "-n",
+                namespace,
+                "-o",
+                "jsonpath={.metadata.annotations.gridforge\\.io/image-digest}",
+            ],
+        )?;
+        if current == digest {
+            let resource = format!("deployment/{deployment}");
+            let _ = run_in_owned(
+                repo_root,
+                "kubectl",
+                &[
+                    "rollout".to_string(),
+                    "status".to_string(),
+                    resource,
+                    "-n".to_string(),
+                    namespace.to_string(),
+                    "--timeout=60s".to_string(),
+                ],
+            );
+            let current = kubectl_value(
+                repo_root,
+                &[
+                    "get",
+                    "deployment",
+                    deployment,
+                    "-n",
+                    namespace,
+                    "-o",
+                    "jsonpath={.metadata.annotations.gridforge\\.io/image-digest}",
+                ],
+            )?;
+            if current == digest {
+                return Ok(());
+            }
+        }
+        if Instant::now() >= deadline {
+            bail!("timed out waiting for staging digest {digest}; current digest is {current}");
+        }
+        sleep(Duration::from_secs(3));
+    }
+}
+
+fn kubectl_value(repo_root: &Path, args: &[&str]) -> Result<String> {
+    let output = run_in(repo_root, "kubectl", args)?;
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn run_in(dir: &Path, program: &str, args: &[&str]) -> Result<Output> {
+    let output = Command::new(program)
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .with_context(|| format!("failed to run `{program} {}`", args.join(" ")))?;
+    if !output.status.success() {
+        bail!(
+            "`{program} {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(output)
+}
+
+fn run_in_owned(dir: &Path, program: &str, args: &[String]) -> Result<Output> {
+    let output = Command::new(program)
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .with_context(|| format!("failed to run `{program} {}`", args.join(" ")))?;
+    if !output.status.success() {
+        bail!(
+            "`{program} {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(output)
+}
+
+fn is_digest(value: &str) -> bool {
+    value.len() == 71
+        && value.starts_with("sha256:")
+        && value[7..]
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
 }

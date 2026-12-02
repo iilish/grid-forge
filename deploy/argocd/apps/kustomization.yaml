@@ -5,3 +5,4 @@ resources:
   - postgres-prod.yaml
   - app-staging.yaml
   - app-prod.yaml
+  - phase-gate.yaml
