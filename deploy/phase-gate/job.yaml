@@ -1,0 +1,83 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: gridforge-phase-gate
+  namespace: staging
+  labels:
+    app.kubernetes.io/part-of: gridforge
+    app.kubernetes.io/component: phase-gate
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: gridforge
+        app.kubernetes.io/component: phase-gate
+    spec:
+      restartPolicy: Never
+      serviceAccountName: gridforge-phase-gate
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: prove
+          image: ghcr.io/iilish/grid-forge-proof@sha256:44243fc72839a6c52461eb34ff840e8fef3c624a33073f784e91ebedec3033fb
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              export HEAD_SHA="$(kubectl get deployment gridforge-staging -n staging -o jsonpath='{.metadata.annotations.gridforge\.io/build-sha}')"
+              exec gridforge-prove 0 "$GP_ENV" --only "$PROOF_ONLY"
+          env:
+            - name: GP_ENV
+              value: staging
+            - name: KUBE_NAMESPACE
+              value: staging
+            - name: PROD_NAMESPACE
+              value: prod
+            - name: PROVE_DEPLOYMENT
+              value: gridforge-staging
+            - name: PROD_DEPLOYMENT
+              value: gridforge-prod
+            - name: PROVE_ARGO_APP
+              value: gridforge-staging
+            - name: ARGOCD_NAMESPACE
+              value: argocd
+            - name: GH_REPO
+              value: iilish/grid-forge
+            - name: GH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gridforge-proof-token
+                  key: token
+            - name: CHECK_NAME
+              value: prove/phase-gate
+            - name: PROOF_ONLY
+              value: P0-A4,P0-A5,P0-A6,P0-R1
+            - name: RUST_LOG
+              value: info
+          resources: {}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: results
+              mountPath: /src/prove/results
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: results
+          emptyDir: {}
