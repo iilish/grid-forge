@@ -81,6 +81,15 @@ argocd-port-forward-bg local_port="8090":
         exit 1
     fi
 
+# Log in to Argo CD through a background port-forward.
+# Default 8090 avoids the app port-forward on 8080.
+argocd-login port="8090":
+    #!/usr/bin/env sh
+    set -eu
+    just argocd-port-forward-bg {{port}}
+    password="$(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)"
+    argocd login "localhost:{{port}}" --username admin --password "$password" --grpc-web --insecure
+
 # Stop the background Argo CD port-forward
 argocd-port-forward-stop local_port="8090":
     #!/usr/bin/env sh
@@ -95,13 +104,16 @@ argocd-port-forward-stop local_port="8090":
     rm -f "$pidfile" "$logfile"
     echo "stopped Argo CD port-forward on localhost:{{local_port}}"
 
-# Sync an Argo CD application through the local port-forward
-argocd-sync app:
-    argocd app sync {{app}} --grpc-web --port-forward --port-forward-namespace argocd
+# Sync an Argo CD application through the local port-forward.
+# Run `just argocd-login [port]` once with the same port first.
+argocd-sync app port="8090":
+    just argocd-port-forward-bg {{port}}
+    argocd app sync {{app}} --grpc-web
 
 # Re-run the staging PostSync proof Job via Argo CD
-proof-rerun:
-    argocd app sync gridforge-staging --grpc-web --port-forward --port-forward-namespace argocd
+proof-rerun port="8090":
+    just argocd-port-forward-bg {{port}}
+    argocd app sync gridforge-staging --grpc-web
 
 # Fast local gate: static checks plus unit and contract tests; no Docker
 check: lint test
