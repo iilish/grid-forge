@@ -288,7 +288,7 @@ pub fn prod_sync(args: &[String]) -> Result<()> {
             "--health",
             "--sync",
             "--timeout",
-            &format!("{timeout}s"),
+            &timeout.to_string(),
         ],
     )
     .context("argocd wait failed; run `just argocd-login` first")?;
