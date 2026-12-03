@@ -45,7 +45,7 @@ Full verification and cluster workflows:
 | **sqlx-cli** | 0.9+ | Prepared-query checks added to `just lint` once queries exist. |
 | **buf** | 1.75+ | Protobuf lint and later breaking-change checks. |
 | **yq** | Mike Farah v4.53+ | OpenAPI YAML parse check. |
-| **Helm** | 4.3+ | Chart lint and local Kubernetes deployment. |
+| **Helm** | 4.3+ | Chart lint and local Kubernetes deployment. Needs the `redpanda` repo (`helm repo add redpanda https://charts.redpanda.com`) for `just redpanda-check`. |
 | **kubeconform** | 0.8+ | Kubernetes schema validation for the Helm chart and Postgres manifests. |
 | **kubectl** | 1.32+ | Inspecting local clusters and proof jobs. |
 | **k3d** | 5.9+ | Local Kubernetes without a separate VM. |
@@ -54,14 +54,14 @@ Full verification and cluster workflows:
 
 You need macOS, Linux, or Windows with WSL2. Node and pnpm are **not** required; the UI is server-rendered Rust.
 
-No port conflicts: the stack uses 8080 and 5432 by default; 9092 is added with the telemetry milestone.
+No port conflicts: the stack uses 8080, 5432 and 9092 by default.
 
 ## What `just up` starts
 
 `just up`:
 
 1. Checks that Docker is running.
-2. Starts Postgres in a container. The Kafka-compatible broker is added with the telemetry milestone.
+2. Starts Postgres and Redpanda (single-node, Kafka-compatible broker) in containers; a one-shot topic-init job creates the `telemetry.v1` topic (6 partitions).
 3. Builds the GridForge image locally.
 4. Applies database migrations.
 5. Starts the GridForge web and ingest process.
@@ -348,6 +348,8 @@ Runs static checks without modifying files:
 - `kubeconform` for the Postgres manifest (`just postgres-check`)
 - `kubeconform` for the Argo CD Applications (`just argocd-check`)
 - `kubeconform` for the phase-gate Job and RBAC (`just phase-gate-check`)
+- `helm lint` and `kubeconform` for the Redpanda staging values (`just redpanda-check`; requires `helm repo add redpanda https://charts.redpanda.com`)
+- `kubeconform` for the Redpanda topic Job (`just redpanda-check`)
 - `just prove-lint`
 - `cargo xtask check-layering` (fails on violations)
 
@@ -368,6 +370,10 @@ Renders `deploy/argocd/apps` with Kustomize and validates the Argo CD Applicatio
 #### `just phase-gate-check`
 
 Renders `deploy/phase-gate` with Kustomize and validates the phase-gate Job, ServiceAccount and RBAC against the Kubernetes 1.32 schema. It does not install anything into a cluster.
+
+#### `just redpanda-check`
+
+Validates the Redpanda staging deployment without a cluster. It extracts the inline broker values from `deploy/argocd/apps/redpanda-staging.yaml` (the Application pulls the `redpanda` chart from `https://charts.redpanda.com`, so its values live inside the Application manifest), renders the chart with `helm template`, and validates the output against the Kubernetes 1.32 schema. It also renders `deploy/redpanda` with Kustomize and validates the topic Job that creates `telemetry.v1` (6 partitions). Run `helm repo add redpanda https://charts.redpanda.com` once first; CI does this in its own step.
 
 #### Release workflow
 
@@ -440,6 +446,7 @@ crates/simulator               gridforge-simulator Envelope v1 load generator
 deploy/helm/gridforge          one chart, per-service values
 deploy/postgres                Postgres StatefulSet, Service and Retain StorageClass
 deploy/phase-gate              phase-gate Job, ServiceAccount and RBAC
+deploy/redpanda                Redpanda topic Job (telemetry.v1)
 deploy/argocd/apps             Argo CD Applications
 deploy/envs/{staging,prod}     environment values and image digests
 deploy/proof                   proof image with kubectl, cosign and crane
@@ -450,7 +457,7 @@ prove/                         registry, environments, results
 scripts/                       disposable test infrastructure
 .github/workflows/             CI gates
 Dockerfile                     release image build
-compose.yaml                   local stack: Postgres, migrations, app
+compose.yaml                   local stack: Postgres, Redpanda, migrations, app
 justfile
 ```
 

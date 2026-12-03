@@ -1,0 +1,68 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: redpanda-topic-init
+  labels:
+    app.kubernetes.io/name: redpanda-topic-init
+    app.kubernetes.io/part-of: gridforge
+    app.kubernetes.io/component: broker-topics
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: redpanda-topic-init
+        app.kubernetes.io/part-of: gridforge
+        app.kubernetes.io/component: broker-topics
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 101
+        runAsGroup: 101
+      containers:
+        - name: rpk
+          image: redpandadata/redpanda:v26.3.1
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+              broker="redpanda-0.redpanda.staging.svc:9093"
+              partitions=6
+              for i in $(seq 1 60); do
+                if rpk topic list --brokers "$broker" >/dev/null 2>&1; then
+                  break
+                fi
+                sleep 5
+              done
+              rpk topic list --brokers "$broker" >/dev/null
+              if rpk topic describe telemetry.v1 --brokers "$broker" >/dev/null 2>&1; then
+                current="$(rpk topic describe telemetry.v1 \
+                  --brokers "$broker" --format json \
+                  | grep -o '"partition"' | wc -l | tr -d ' ')"
+                if [ "$current" -lt "$partitions" ]; then
+                  rpk topic alter telemetry.v1 \
+                    --brokers "$broker" \
+                    --partitions "$partitions"
+                fi
+                rpk topic alter-config telemetry.v1 \
+                  --brokers "$broker" \
+                  --set cleanup.policy=delete >/dev/null
+              else
+                rpk topic create telemetry.v1 \
+                  --brokers "$broker" \
+                  --partitions "$partitions" \
+                  --replicas 1
+              fi
+              rpk topic describe telemetry.v1 --brokers "$broker"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi

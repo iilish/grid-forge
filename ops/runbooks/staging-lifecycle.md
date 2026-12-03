@@ -113,11 +113,29 @@ just argocd-bootstrap
 
 This creates the `staging` and `prod` namespaces if needed, applies the
 cluster-scoped Postgres StorageClass once, and applies the root app-of-apps.
-Argo CD then creates the Postgres and application Applications.
+Argo CD then creates the Postgres, application, Redpanda and topic Applications.
 
 The staging application auto-syncs the chart and values from `deploy`. The
 release workflow mirrors the chart and complete staging values there. The prod
 application syncs the chart and values from `main` manually.
+
+## Redpanda broker and topics
+
+The broker Application (`gridforge-redpanda-staging`, sync wave 0) installs the
+`redpanda` Helm chart from `https://charts.redpanda.com` into `staging`, one
+replica with values inline in the Application manifest. The topic Application
+(`gridforge-redpanda-topics-staging`, sync wave 1) runs the Job from
+`deploy/redpanda` that creates or updates `telemetry.v1` (6 partitions).
+
+Check the broker and topic:
+
+```bash
+kubectl -n staging get statefulset,svc redpanda
+kubectl -n staging logs job/redpanda-topic-init
+kubectl -n staging exec redpanda-0 -- \
+  rpk topic describe telemetry.v1 \
+  --brokers redpanda-0.redpanda.staging.svc:9093
+```
 
 ## Access the services
 

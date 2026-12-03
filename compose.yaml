@@ -51,6 +51,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redpanda-topic-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/readyz"]
       interval: 2s
@@ -58,5 +60,57 @@ services:
       retries: 30
     restart: unless-stopped
 
+  redpanda:
+    image: redpandadata/redpanda:v26.3.1
+    command:
+      - redpanda
+      - start
+      - --mode
+      - dev-container
+      - --smp
+      - "1"
+      - --memory
+      - 512M
+      - --overprovisioned
+      - --kafka-addr
+      - PLAINTEXT://0.0.0.0:9092
+      - --advertise-kafka-addr
+      - PLAINTEXT://redpanda:9092
+    ports:
+      - "9092:9092"
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q Healthy"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  redpanda-topic-init:
+    image: redpandadata/redpanda:v26.3.1
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -euo pipefail
+        for i in $(seq 1 60); do
+          if rpk topic list --brokers redpanda:9092 >/dev/null 2>&1; then
+            break
+          fi
+          sleep 5
+        done
+        rpk topic list --brokers redpanda:9092 >/dev/null
+        if rpk topic describe telemetry.v1 --brokers redpanda:9092 >/dev/null 2>&1; then
+          rpk topic alter-config telemetry.v1 --brokers redpanda:9092 --set cleanup.policy=delete >/dev/null
+        else
+          rpk topic create telemetry.v1 --brokers redpanda:9092 --partitions 6 --replicas 1
+        fi
+        rpk topic describe telemetry.v1 --brokers redpanda:9092
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    restart: "no"
+
 volumes:
   postgres-data:
+  redpanda-data:

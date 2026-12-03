@@ -140,7 +140,7 @@ check: lint test
 check-full: check test-db
 
 # Static checks; does not run tests
-lint: fmt-check clippy-check contracts-check openapi-check helm-check postgres-check argocd-check phase-gate-check prove-lint layering-check
+lint: fmt-check clippy-check contracts-check openapi-check helm-check postgres-check argocd-check phase-gate-check redpanda-check prove-lint layering-check
 
 # Check formatting without changing files
 fmt-check:
@@ -178,6 +178,12 @@ argocd-check:
 # Validate the phase-gate Job, ServiceAccount and RBAC
 phase-gate-check:
     kubectl kustomize deploy/phase-gate | kubeconform -strict -summary -kubernetes-version 1.32.0
+
+# Validate the Redpanda values and topic Job against the Kubernetes schema
+redpanda-check:
+    yq eval '.spec.source.helm.valuesObject' deploy/argocd/apps/redpanda-staging.yaml > /tmp/gridforge-redpanda-values.yaml
+    helm template redpanda redpanda/redpanda --version 26.3.1 -f /tmp/gridforge-redpanda-values.yaml --namespace staging | kubeconform -strict -summary -kubernetes-version 1.32.0
+    kubectl kustomize deploy/redpanda | kubeconform -strict -summary -kubernetes-version 1.32.0
 
 # Layering scan; fails on violations
 layering-check:

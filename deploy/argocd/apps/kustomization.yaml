@@ -3,6 +3,8 @@ kind: Kustomization
 resources:
   - postgres-staging.yaml
   - postgres-prod.yaml
+  - redpanda-staging.yaml
+  - redpanda-topics-staging.yaml
   - app-staging.yaml
   - app-prod.yaml
   - phase-gate.yaml
