@@ -28,6 +28,7 @@ impl AppError {
     pub fn slug(&self) -> &'static str {
         match self {
             Self::Validation(_) => "invalid-envelope",
+            Self::Sink(SinkError::Broker(_)) => "broker-unavailable",
             Self::Sink(_) => "sink-unavailable",
             Self::Store(_) => "store-unavailable",
         }
@@ -36,6 +37,7 @@ impl AppError {
     pub fn title(&self) -> &'static str {
         match self {
             Self::Validation(_) => "Invalid envelope",
+            Self::Sink(SinkError::Broker(_)) => "Broker unavailable",
             Self::Sink(_) => "Event sink unavailable",
             Self::Store(_) => "Store unavailable",
         }
@@ -44,6 +46,7 @@ impl AppError {
     pub fn detail(&self) -> String {
         match self {
             Self::Validation(detail) => detail.clone(),
+            Self::Sink(SinkError::Broker(reason)) => format!("broker unavailable: {reason}"),
             Self::Sink(error) => format!("event sink is {}", error.reason()),
             Self::Store(error) => error.to_string(),
         }

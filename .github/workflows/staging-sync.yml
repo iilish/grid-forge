@@ -1,0 +1,93 @@
+name: Staging sync
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: staging-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: sync-staging-values
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          path: main-repo
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: deploy
+          path: deploy-repo
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+
+      - name: Install yq
+        run: |
+          go install github.com/mikefarah/yq/v4@v4.53.3
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Sync chart and staging values, keep digests
+        run: |
+          set -euo pipefail
+          VALUES=deploy-repo/deploy/envs/staging/values.yaml
+
+          IMAGE_TAG=""
+          IMAGE_DIGEST=""
+          BUILD_SHA=""
+          PROOF_TAG=""
+          PROOF_DIGEST=""
+          IMAGE_TAG="$(yq '.image.tag' "$VALUES")"
+          IMAGE_DIGEST="$(yq '.image.digest' "$VALUES")"
+          BUILD_SHA="$(yq '.buildSha' "$VALUES")"
+          PROOF_TAG="$(yq '.proof.image.tag' "$VALUES")"
+          PROOF_DIGEST="$(yq '.proof.image.digest' "$VALUES")"
+          export IMAGE_TAG IMAGE_DIGEST BUILD_SHA PROOF_TAG PROOF_DIGEST
+
+          mkdir -p deploy-repo/deploy/envs/staging deploy-repo/deploy/helm
+          cp main-repo/deploy/envs/staging/values.yaml "$VALUES"
+          rm -rf deploy-repo/deploy/helm/gridforge
+          cp -R main-repo/deploy/helm/gridforge deploy-repo/deploy/helm/gridforge
+
+          yq -i '
+            .image.tag = strenv(IMAGE_TAG) |
+            .image.digest = strenv(IMAGE_DIGEST) |
+            .buildSha = strenv(BUILD_SHA) |
+            .proof.image.tag = strenv(PROOF_TAG) |
+            .proof.image.digest = strenv(PROOF_DIGEST)
+          ' "$VALUES"
+
+      - name: Commit and push staging sync
+        run: |
+          set -euo pipefail
+          cd deploy-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add deploy/envs/staging/values.yaml deploy/helm/gridforge
+          if git diff --cached --quiet; then
+            echo "staging chart and values already in sync"
+            exit 0
+          fi
+          git commit -m "chore: sync staging chart and values from main ${GITHUB_SHA}"
+          git push origin HEAD:deploy
+
+      - name: Sync summary
+        run: |
+          {
+            echo "### Staging sync"
+            echo ""
+            echo "Copied the Helm chart and staging values from \`main\` (${GITHUB_SHA}) to \`deploy\`."
+            echo "Existing image, proof and build SHA digests were preserved."
+            echo "Argo CD auto-syncs \`deploy\`; watch the processor and app pods roll."
+          } >> "$GITHUB_STEP_SUMMARY"

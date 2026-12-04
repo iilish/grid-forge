@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 const BUCKETS: [f64; 9] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5];
@@ -27,6 +27,7 @@ pub enum DropReason {
     ChannelFull,
     ChannelClosed,
     DbError,
+    BrokerUnavailable,
 }
 
 impl DropReason {
@@ -35,6 +36,24 @@ impl DropReason {
             Self::ChannelFull => "channel_full",
             Self::ChannelClosed => "channel_closed",
             Self::DbError => "db_error",
+            Self::BrokerUnavailable => "broker_unavailable",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IngestOutcome {
+    Accepted,
+    Rejected,
+    Overloaded,
+}
+
+impl IngestOutcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+            Self::Overloaded => "overloaded",
         }
     }
 }
@@ -47,11 +66,15 @@ pub struct Metrics {
     dropped_channel_full: AtomicU64,
     dropped_channel_closed: AtomicU64,
     dropped_db_error: AtomicU64,
-    write_failure_1: AtomicU64,
-    write_failure_2: AtomicU64,
-    write_failure_3: AtomicU64,
+    dropped_broker_unavailable: AtomicU64,
+    ingest_accepted: AtomicU64,
+    ingest_rejected: AtomicU64,
+    ingest_overloaded: AtomicU64,
+    write_failures: AtomicU64,
+    processor_stalled: AtomicBool,
     http_requests: AtomicU64,
     http_durations: Mutex<BTreeMap<HttpKey, Histogram>>,
+    produce_duration: Mutex<Histogram>,
 }
 
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
@@ -86,18 +109,42 @@ impl Metrics {
             DropReason::ChannelFull => &self.dropped_channel_full,
             DropReason::ChannelClosed => &self.dropped_channel_closed,
             DropReason::DbError => &self.dropped_db_error,
+            DropReason::BrokerUnavailable => &self.dropped_broker_unavailable,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn write_failed(&self, attempt: u32) {
-        let counter = match attempt {
-            1 => &self.write_failure_1,
-            2 => &self.write_failure_2,
-            3 => &self.write_failure_3,
-            _ => return,
+    pub fn ingest_request(&self, outcome: IngestOutcome) {
+        let counter = match outcome {
+            IngestOutcome::Accepted => &self.ingest_accepted,
+            IngestOutcome::Rejected => &self.ingest_rejected,
+            IngestOutcome::Overloaded => &self.ingest_overloaded,
         };
         counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn observe_produce(&self, elapsed: Duration) {
+        let mut duration = self
+            .produce_duration
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        duration.count += 1;
+        duration.sum_micros += elapsed.as_micros() as u64;
+
+        let seconds = elapsed.as_secs_f64();
+        for (index, bucket) in BUCKETS.iter().enumerate() {
+            if seconds <= *bucket {
+                duration.buckets[index] += 1;
+            }
+        }
+    }
+
+    pub fn write_failed(&self) {
+        self.write_failures.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn processor_db_stalled(&self, stalled: bool) {
+        self.processor_stalled.store(stalled, Ordering::Relaxed);
     }
 
     pub fn observe_http(&self, method: &str, route: &str, status_class: &str, elapsed: Duration) {
@@ -171,24 +218,38 @@ impl Metrics {
         );
         counter(
             &mut out,
-            "events_write_failures_total",
-            "Failed database write attempts.",
-            &[("attempt", "1")],
-            &self.write_failure_1,
+            "events_dropped_total",
+            "Events that will never be persisted.",
+            &[("reason", "broker_unavailable")],
+            &self.dropped_broker_unavailable,
+        );
+        counter(
+            &mut out,
+            "ingest_requests_total",
+            "Ingest requests by outcome.",
+            &[("outcome", "accepted")],
+            &self.ingest_accepted,
+        );
+        counter(
+            &mut out,
+            "ingest_requests_total",
+            "Ingest requests by outcome.",
+            &[("outcome", "rejected")],
+            &self.ingest_rejected,
+        );
+        counter(
+            &mut out,
+            "ingest_requests_total",
+            "Ingest requests by outcome.",
+            &[("outcome", "overloaded")],
+            &self.ingest_overloaded,
         );
         counter(
             &mut out,
             "events_write_failures_total",
             "Failed database write attempts.",
-            &[("attempt", "2")],
-            &self.write_failure_2,
-        );
-        counter(
-            &mut out,
-            "events_write_failures_total",
-            "Failed database write attempts.",
-            &[("attempt", "3")],
-            &self.write_failure_3,
+            &[],
+            &self.write_failures,
         );
         counter(
             &mut out,
@@ -196,6 +257,49 @@ impl Metrics {
             "HTTP requests observed.",
             &[],
             &self.http_requests,
+        );
+
+        let _ = writeln!(
+            out,
+            "# HELP processor_db_stalled Processor stalled flag (1 while persist retries are failing)."
+        );
+        let _ = writeln!(out, "# TYPE processor_db_stalled gauge");
+        let _ = writeln!(
+            out,
+            "processor_db_stalled {}",
+            u8::from(self.processor_stalled.load(Ordering::Relaxed))
+        );
+
+        let _ = writeln!(
+            out,
+            "# HELP kafka_produce_latency_seconds Kafka produce latency."
+        );
+        let _ = writeln!(out, "# TYPE kafka_produce_latency_seconds histogram");
+        let duration = self
+            .produce_duration
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (index, bucket) in BUCKETS.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "kafka_produce_latency_seconds_bucket{{le=\"{}\"}} {}",
+                bucket, duration.buckets[index]
+            );
+        }
+        let _ = writeln!(
+            out,
+            "kafka_produce_latency_seconds_bucket{{le=\"+Inf\"}} {}",
+            duration.count
+        );
+        let _ = writeln!(
+            out,
+            "kafka_produce_latency_seconds_count {}",
+            duration.count
+        );
+        let _ = writeln!(
+            out,
+            "kafka_produce_latency_seconds_sum {:.6}",
+            duration.sum_micros as f64 / 1_000_000.0
         );
 
         let _ = writeln!(
@@ -266,7 +370,13 @@ mod tests {
         metrics.event_enqueued(Route::Test);
         metrics.event_enqueued(Route::Ingest);
         metrics.event_dropped(DropReason::ChannelFull);
-        metrics.write_failed(2);
+        metrics.event_dropped(DropReason::BrokerUnavailable);
+        metrics.ingest_request(IngestOutcome::Accepted);
+        metrics.ingest_request(IngestOutcome::Rejected);
+        metrics.ingest_request(IngestOutcome::Overloaded);
+        metrics.observe_produce(Duration::from_millis(30));
+        metrics.write_failed();
+        metrics.processor_db_stalled(true);
         metrics.observe_http("GET", "/", "2xx", Duration::from_millis(20));
 
         let rendered = metrics.render();
@@ -274,7 +384,13 @@ mod tests {
         assert!(rendered.contains("events_received_total{route=\"test\"} 1"));
         assert!(rendered.contains("events_received_total{route=\"ingest\"} 1"));
         assert!(rendered.contains("events_dropped_total{reason=\"channel_full\"} 1"));
-        assert!(rendered.contains("events_write_failures_total{attempt=\"2\"} 1"));
+        assert!(rendered.contains("events_dropped_total{reason=\"broker_unavailable\"} 1"));
+        assert!(rendered.contains("ingest_requests_total{outcome=\"accepted\"} 1"));
+        assert!(rendered.contains("ingest_requests_total{outcome=\"rejected\"} 1"));
+        assert!(rendered.contains("ingest_requests_total{outcome=\"overloaded\"} 1"));
+        assert!(rendered.contains("kafka_produce_latency_seconds_count 1"));
+        assert!(rendered.contains("events_write_failures_total 1"));
+        assert!(rendered.contains("processor_db_stalled 1"));
         assert!(rendered.contains(
             "http_request_duration_seconds_count{method=\"GET\",route=\"/\",status_class=\"2xx\"} 1"
         ));

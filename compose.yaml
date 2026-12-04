@@ -45,6 +45,7 @@ services:
       <<: *database-url
       GRIDFORGE_HTTP_ADDR: 0.0.0.0:8080
       GRIDFORGE_ORG_ID: ${GRIDFORGE_ORG_ID:-00000000-0000-0000-0000-000000000001}
+      GRIDFORGE_KAFKA_BROKERS: redpanda:9092
       RUST_LOG: ${RUST_LOG:-info,gridforge=debug}
     ports:
       - "8080:8080"
@@ -58,6 +59,21 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+    restart: unless-stopped
+
+  processor:
+    <<: *gridforge-image
+    command: ["processor"]
+    environment:
+      <<: *database-url
+      GRIDFORGE_ORG_ID: ${GRIDFORGE_ORG_ID:-00000000-0000-0000-0000-000000000001}
+      GRIDFORGE_KAFKA_BROKERS: redpanda:9092
+      RUST_LOG: ${RUST_LOG:-info,gridforge=debug}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redpanda-topic-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   redpanda:

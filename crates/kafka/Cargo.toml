@@ -1,0 +1,9 @@
+[package]
+name = "gridforge-kafka"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+rdkafka.workspace = true
+thiserror.workspace = true

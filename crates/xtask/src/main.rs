@@ -9,9 +9,10 @@ use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use serde_json::{Value, json};
 
-const FORBIDDEN_IN_ADAPTERS: &[&str] = &["sea_orm::", "sqlx::", "gridforge_store::"];
-const FORBIDDEN_IN_APP: &[&str] = &["axum::", "tower::", "sea_orm::", "sqlx::"];
+const FORBIDDEN_IN_ADAPTERS: &[&str] = &["sea_orm::", "sqlx::", "gridforge_store::", "rdkafka::"];
+const FORBIDDEN_IN_APP: &[&str] = &["axum::", "tower::", "sea_orm::", "sqlx::", "rdkafka::"];
 const FORBIDDEN_IN_STORE: &[&str] = &["anyhow::"];
+const FORBIDDEN_IN_KAFKA: &[&str] = &["axum::", "anyhow::"];
 const FORBIDDEN_IN_CONFIG: &[&str] = &["anyhow::"];
 
 mod promote;
@@ -72,7 +73,9 @@ fn check_layering() {
             "crates/app/src/lib.rs",
             "crates/app/src/metrics.rs",
             "crates/app/src/port.rs",
+            "crates/app/src/processor.rs",
             "crates/app/src/state.rs",
+            "crates/app/src/views.rs",
             "crates/app/src/worker.rs",
         ],
         FORBIDDEN_IN_APP,
@@ -81,6 +84,7 @@ fn check_layering() {
     violations += scan_files(
         &[
             "crates/store/src/db.rs",
+            "crates/store/src/device.rs",
             "crates/store/src/error.rs",
             "crates/store/src/events.rs",
             "crates/store/src/lib.rs",
@@ -88,6 +92,16 @@ fn check_layering() {
         ],
         FORBIDDEN_IN_STORE,
         "store",
+    );
+    violations += scan_files(
+        &[
+            "crates/kafka/src/consumer.rs",
+            "crates/kafka/src/error.rs",
+            "crates/kafka/src/lib.rs",
+            "crates/kafka/src/producer.rs",
+        ],
+        FORBIDDEN_IN_KAFKA,
+        "kafka",
     );
     violations += scan_files(&["src/config.rs"], FORBIDDEN_IN_CONFIG, "config");
 

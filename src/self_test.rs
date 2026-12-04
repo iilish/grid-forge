@@ -40,9 +40,12 @@ pub async fn run(name: Option<String>) -> Result<()> {
 async fn channel_full() -> Result<()> {
     let (ctx, _receiver) = state_with_capacity(1).await?;
 
-    create_test_event(&ctx.ingest).map_err(|error| anyhow!("first send failed: {error}"))?;
-    let error =
-        create_test_event(&ctx.ingest).expect_err("second send must fail on a full channel");
+    create_test_event(&ctx.ingest)
+        .await
+        .map_err(|error| anyhow!("first send failed: {error}"))?;
+    let error = create_test_event(&ctx.ingest)
+        .await
+        .expect_err("second send must fail on a full channel");
     ensure!(
         matches!(error, AppError::Sink(SinkError::Full)),
         "second send returned {error:?}, expected sink full"
@@ -70,21 +73,21 @@ async fn db_retry() -> Result<()> {
 
     let (sender, receiver) = mpsc::channel(1);
     let sink: Arc<dyn EventSink> = Arc::new(ChannelSink::new(sender));
-    sink.try_send(EventStamp::new(Utc::now(), Uuid::now_v7(), org.get()).test_event())
-        .map_err(|error| anyhow!("queue event: {error}"))?;
+    sink.send(
+        org,
+        EventStamp::new(Utc::now(), Uuid::now_v7(), org.get()).test_event(),
+    )
+    .await
+    .map_err(|error| anyhow!("queue event: {error}"))?;
     drop(sink);
 
     worker::run(receiver, db, metrics.clone(), org).await;
 
     let rendered = metrics.render();
-    for attempt in 1..=3 {
-        ensure!(
-            rendered.contains(&format!(
-                "events_write_failures_total{{attempt=\"{attempt}\"}} 1"
-            )),
-            "write attempt {attempt} was not counted:\n{rendered}"
-        );
-    }
+    ensure!(
+        rendered.contains("events_write_failures_total 3"),
+        "write attempts were not counted:\n{rendered}"
+    );
     ensure!(
         rendered.contains("events_dropped_total{reason=\"db_error\"} 1"),
         "db_error drop was not counted:\n{rendered}"
@@ -111,8 +114,12 @@ async fn drain() -> Result<()> {
     let ctx = AppContext::new(db, sink.clone(), metrics.clone(), org, draining.clone());
 
     for _ in 0..5 {
-        sink.try_send(EventStamp::new(Utc::now(), Uuid::now_v7(), org.get()).test_event())
-            .map_err(|error| anyhow!("queue event: {error}"))?;
+        sink.send(
+            org,
+            EventStamp::new(Utc::now(), Uuid::now_v7(), org.get()).test_event(),
+        )
+        .await
+        .map_err(|error| anyhow!("queue event: {error}"))?;
     }
 
     draining.store(true, Ordering::SeqCst);

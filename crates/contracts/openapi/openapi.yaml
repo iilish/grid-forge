@@ -158,7 +158,7 @@ paths:
                     instance: /ingest
                     request_id: 0192f3c4-0000-7000-8000-000000000000
         "503":
-          description: Event sink is full or closed
+          description: Broker unavailable; the event was not acknowledged
           headers:
             Retry-After:
               schema:
@@ -170,6 +170,15 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
+              examples:
+                brokerUnavailable:
+                  value:
+                    type: urn:gridforge:problem:broker-unavailable
+                    title: Broker unavailable
+                    status: 503
+                    detail: "broker unavailable: message timed out"
+                    instance: /ingest
+                    request_id: 0192f3c4-0000-7000-8000-000000000000
 
   /healthz:
     get:

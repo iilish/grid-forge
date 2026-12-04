@@ -1,22 +1,30 @@
 use std::fmt;
-use std::future::Future;
 
+use async_trait::async_trait;
 use tokio::sync::mpsc;
 
 use gridforge_domain::{NewEvent, OrgScope};
+use gridforge_kafka::KafkaSink;
 use gridforge_store::{Db, StoreError};
+use prost::Message as _;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use crate::telemetry::NewEventExt;
+
+use std::future::Future;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SinkError {
     Full,
     Closed,
+    Broker(String),
 }
 
 impl SinkError {
-    pub fn reason(self) -> &'static str {
+    pub fn reason(&self) -> &'static str {
         match self {
             Self::Full => "channel_full",
             Self::Closed => "channel_closed",
+            Self::Broker(_) => "broker_unavailable",
         }
     }
 }
@@ -29,8 +37,19 @@ impl fmt::Display for SinkError {
 
 impl std::error::Error for SinkError {}
 
+#[async_trait]
 pub trait EventSink: Send + Sync {
-    fn try_send(&self, event: NewEvent) -> Result<(), SinkError>;
+    async fn send(&self, org: OrgScope, event: NewEvent) -> Result<(), SinkError>;
+}
+
+#[async_trait]
+impl EventSink for KafkaSink {
+    async fn send(&self, org: OrgScope, event: NewEvent) -> Result<(), SinkError> {
+        let payload = event.to_message(org).encode_to_vec();
+        self.send(event.device_id.as_bytes(), &payload)
+            .await
+            .map_err(|error| SinkError::Broker(error.to_string()))
+    }
 }
 
 pub trait EventPersister: Send + Sync {
@@ -57,8 +76,9 @@ impl ChannelSink {
     }
 }
 
+#[async_trait]
 impl EventSink for ChannelSink {
-    fn try_send(&self, event: NewEvent) -> Result<(), SinkError> {
+    async fn send(&self, _org: OrgScope, event: NewEvent) -> Result<(), SinkError> {
         self.sender.try_send(event).map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => SinkError::Full,
             mpsc::error::TrySendError::Closed(_) => SinkError::Closed,
@@ -77,21 +97,25 @@ mod tests {
         EventStamp::new(Utc::now(), Uuid::now_v7(), Uuid::nil()).test_event()
     }
 
-    #[test]
-    fn full_channel_reports_full() {
+    fn org() -> OrgScope {
+        OrgScope::new(Uuid::nil())
+    }
+
+    #[tokio::test]
+    async fn full_channel_reports_full() {
         let (sender, _receiver) = mpsc::channel(1);
         let sink = ChannelSink::new(sender);
 
-        assert!(sink.try_send(event()).is_ok());
-        assert_eq!(sink.try_send(event()), Err(SinkError::Full));
+        assert!(sink.send(org(), event()).await.is_ok());
+        assert_eq!(sink.send(org(), event()).await, Err(SinkError::Full));
     }
 
-    #[test]
-    fn closed_channel_reports_closed() {
+    #[tokio::test]
+    async fn closed_channel_reports_closed() {
         let (sender, receiver) = mpsc::channel(1);
         drop(receiver);
         let sink = ChannelSink::new(sender);
 
-        assert_eq!(sink.try_send(event()), Err(SinkError::Closed));
+        assert_eq!(sink.send(org(), event()).await, Err(SinkError::Closed));
     }
 }

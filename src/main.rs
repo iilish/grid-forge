@@ -4,18 +4,17 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::net::TcpListener;
-use tracing::{error, info};
+use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use grid_forge::config::Config;
 use grid_forge::http;
 use grid_forge::self_test;
-use gridforge_app::worker;
-use gridforge_app::{AppContext, ChannelSink, Db, EventSink, Metrics};
+use gridforge_app::{AppContext, Backoff, Db, EventSink, Metrics};
 use gridforge_domain::OrgScope;
+use gridforge_kafka::{KafkaConsumer, KafkaSink};
 
-const CHANNEL_CAPACITY: usize = 256;
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+const PROCESSOR_GROUP: &str = "gridforge-processor";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -27,12 +26,13 @@ async fn main() -> Result<()> {
     match command.as_str() {
         "serve" => serve().await,
         "migrate" => migrate().await,
+        "processor" => processor().await,
         "self-test" => match self_test::run(args.next()).await {
             Ok(()) => Ok(()),
             Err(_) => std::process::exit(1),
         },
         other => {
-            eprintln!("usage: gridforge [serve|migrate|self-test <name>]");
+            eprintln!("usage: gridforge [serve|migrate|processor|self-test <name>]");
             anyhow::bail!("unknown command: {other}");
         }
     }
@@ -67,11 +67,12 @@ async fn serve() -> Result<()> {
 
     let metrics = Arc::new(Metrics::default());
     let draining = Arc::new(AtomicBool::new(false));
-    let (sender, receiver) = tokio::sync::mpsc::channel(CHANNEL_CAPACITY);
-    let sink: Arc<dyn EventSink> = Arc::new(ChannelSink::new(sender));
+    let sink: Arc<dyn EventSink> = Arc::new(
+        KafkaSink::new(&config.kafka_brokers, &config.kafka_topic)
+            .context("create Kafka producer")?,
+    );
 
     let org = OrgScope::from(config.org_id);
-    let worker = tokio::spawn(worker::run(receiver, db.clone(), metrics.clone(), org));
 
     let ctx = AppContext::new(db.clone(), sink, metrics, org, draining.clone());
     let app = http::router(ctx.clone());
@@ -91,15 +92,32 @@ async fn serve() -> Result<()> {
         .context("serve HTTP")?;
 
     drop(ctx);
-
-    match tokio::time::timeout(DRAIN_TIMEOUT, worker).await {
-        Ok(Ok(())) => info!("worker drained"),
-        Ok(Err(error)) => error!(error = %error, "worker task failed"),
-        Err(_) => error!("worker did not drain within 5 seconds"),
-    }
-
     db.close().await;
     info!("gridforge stopped");
+    Ok(())
+}
+
+async fn processor() -> Result<()> {
+    let config = Config::from_env()?;
+    let db = Db::lazy(&config.database_url)
+        .await
+        .context("create Postgres pool")?;
+    let consumer = KafkaConsumer::new(&config.kafka_brokers, PROCESSOR_GROUP, &config.kafka_topic)
+        .context("create Kafka consumer")?;
+
+    let metrics = Arc::new(Metrics::default());
+    let org = OrgScope::from(config.org_id);
+
+    info!(
+        topic = %config.kafka_topic,
+        group = PROCESSOR_GROUP,
+        "processor consuming"
+    );
+    let backoff = Backoff::new(
+        Duration::from_secs(config.processor_backoff_base),
+        Duration::from_secs(config.processor_backoff_max),
+    );
+    gridforge_app::run_processor(consumer, db, metrics, org, backoff).await;
     Ok(())
 }
 

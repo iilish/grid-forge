@@ -142,6 +142,28 @@ impl Ctx {
             .map_err(|error| CheckError::new(format!("POST {url}: reading body: {error}")))?;
         Ok(HttpResponse { status, body })
     }
+
+    pub fn post_bytes(
+        &self,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> Result<HttpResponse, CheckError> {
+        let url = self.url(path);
+        let mut request = self.agent.post(&url);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut response = request
+            .send(&body)
+            .map_err(|error| CheckError::new(format!("POST {url}: {error}")))?;
+        let status = response.status().as_u16();
+        let body = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|error| CheckError::new(format!("POST {url}: reading body: {error}")))?;
+        Ok(HttpResponse { status, body })
+    }
 }
 
 fn build_agent() -> ureq::Agent {
