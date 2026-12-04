@@ -13,6 +13,15 @@ database:
 
 logFilter: "info,gridforge=debug"
 
+kafka:
+  brokers: "redpanda-0.redpanda.staging.svc:9093"
+  topic: "telemetry.v1"
+
+processor:
+  enabled: true
+  replicaCount: 1
+  resources: {}
+
 proof:
   enabled: true
   env: staging

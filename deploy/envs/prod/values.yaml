@@ -8,6 +8,16 @@ database:
   existingSecret: gridforge-db
   existingSecretKey: database-url
 logFilter: "info,gridforge=info"
+
+kafka:
+  brokers: "redpanda-0.redpanda.prod.svc:9093"
+  topic: "telemetry.v1"
+
+processor:
+  enabled: false
+  replicaCount: 1
+  resources: {}
+
 proof:
   enabled: true
   env: prod

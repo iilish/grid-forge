@@ -1,4 +1,5 @@
 pub mod db;
+pub mod device;
 pub mod error;
 pub mod events;
 pub mod migrations;

@@ -1,10 +1,11 @@
 use std::time::Duration;
 
-use gridforge_domain::{NewEvent, OrgScope};
+use gridforge_domain::{DeviceState, NewEvent, OrgScope};
 use sea_orm::DatabaseConnection;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
+use crate::device;
 use crate::error::StoreError;
 use crate::events::{self, RecentEvent};
 use crate::migrations::MIGRATOR;
@@ -20,7 +21,7 @@ pub struct Db {
 }
 
 impl Db {
-    fn from_pool(pool: PgPool) -> Self {
+    pub fn from_pool(pool: PgPool) -> Self {
         let orm = DatabaseConnection::from(pool.clone());
         Self { pool, orm }
     }
@@ -62,6 +63,14 @@ impl Db {
 
     pub async fn insert_event(&self, org: OrgScope, event: &NewEvent) -> Result<(), StoreError> {
         events::insert_event(&self.orm, org, event).await
+    }
+
+    pub async fn upsert_device_state(
+        &self,
+        org: OrgScope,
+        state: &DeviceState,
+    ) -> Result<(), StoreError> {
+        device::upsert_device_state(&self.pool, org, state).await
     }
 
     pub async fn recent_events(

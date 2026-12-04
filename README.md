@@ -395,6 +395,16 @@ It builds the app and proof images for `linux/amd64` and `linux/arm64`, pushes t
 
 The proof image contains `gridforge-prove`, `prove/registry.tsv` and the environment files. The staging app release runs it as a PostSync Job and posts the `prove/staging` commit status. The separate phase-gate Application runs `P0-A4`, `P0-A5`, `P0-A6` and `P0-R1` after prod promotion and posts `prove/phase-gate`.
 
+#### Staging values sync
+
+Values-only changes (for example tuning `processor.backoffBase/backoffMax`) must reach the `deploy` branch without rebuilding images. Merge the values PR with `[skip ci]` in the title, then dispatch:
+
+```bash
+gh workflow run staging-sync.yml --ref main
+```
+
+`staging-sync` copies the Helm chart and staging values from `main` to `deploy`, preserves the existing app, proof and build SHA digests, and commits. Argo CD auto-syncs `deploy`, which rolls the affected pods (an env-only change rolls just the processor). It performs no build, scan or signing. Prod values live on `main` and prod syncs manually, so prod tuning is a normal PR plus `just argocd-sync gridforge-prod`.
+
 After the first publish, make both GHCR packages public: `grid-forge` and `grid-forge-proof`. Before that, cluster pulls need an image pull secret.
 
 #### `just simulator`

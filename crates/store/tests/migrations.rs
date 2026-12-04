@@ -65,3 +65,55 @@ async fn migration_down_drops_events(pool: PgPool) {
         .expect("query events table");
     assert_eq!(table, None);
 }
+
+#[sqlx::test(migrator = "gridforge_store::migrations::MIGRATOR")]
+async fn device_state_upsert_is_idempotent(pool: PgPool) {
+    use chrono::Utc;
+    use gridforge_domain::{DeviceState, OrgScope};
+    use uuid::Uuid;
+
+    let org = OrgScope::new(Uuid::now_v7());
+    let first = DeviceState {
+        device_id: "dev-1".to_owned(),
+        power: Some(1500.5),
+        state_of_charge: Some(80.0),
+        voltage: Some(230.1),
+        boot_count: 3,
+        seq: 42,
+        last_seen_ts: Utc::now(),
+    };
+    let second = DeviceState {
+        device_id: first.device_id.clone(),
+        power: Some(1400.0),
+        state_of_charge: None,
+        voltage: None,
+        boot_count: 3,
+        seq: 43,
+        last_seen_ts: Utc::now(),
+    };
+
+    let db = gridforge_store::Db::from_pool(pool.clone());
+    db.upsert_device_state(org, &first)
+        .await
+        .expect("first upsert");
+    db.upsert_device_state(org, &second)
+        .await
+        .expect("second upsert");
+
+    let row: Option<(Option<f64>, Option<f64>, Option<f64>, i64, i64)> = sqlx::query_as(
+        "select power, state_of_charge, voltage, boot_count, seq \
+         from device_state where org_id = $1 and device_id = 'dev-1'",
+    )
+    .bind(org.get())
+    .fetch_optional(&pool)
+    .await
+    .expect("query device_state");
+
+    assert_eq!(row, Some((Some(1400.0), None, None, 3, 43)));
+
+    let count: i64 = sqlx::query_scalar("select count(*) from device_state")
+        .fetch_one(&pool)
+        .await
+        .expect("count device_state");
+    assert_eq!(count, 1);
+}

@@ -51,6 +51,10 @@ spec:
               value: {{ .Values.httpAddr | quote }}
             - name: GRIDFORGE_ORG_ID
               value: {{ .Values.orgId | quote }}
+            - name: GRIDFORGE_KAFKA_BROKERS
+              value: {{ .Values.kafka.brokers | quote }}
+            - name: GRIDFORGE_KAFKA_TOPIC
+              value: {{ .Values.kafka.topic | quote }}
             - name: RUST_LOG
               value: {{ .Values.logFilter | quote }}
           livenessProbe:

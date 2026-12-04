@@ -15,3 +15,13 @@ message Envelope {
   bytes payload = 7; // max 32 KiB
   string payload_type = 8; // MIME type, non-empty
 }
+
+// Message v1: the telemetry.v1 topic value. Wraps the Envelope with the
+// server-assigned identity (org, id, ingest_ts) so the processor persists the
+// same id the ingest edge acknowledged.
+message Message {
+  Envelope envelope = 1;
+  string org_id = 2; // serving org, validated at consume
+  string id = 3; // UUIDv7 assigned at the ingest edge
+  google.protobuf.Timestamp ingest_ts = 4; // acceptance clock
+}

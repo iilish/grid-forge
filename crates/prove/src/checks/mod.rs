@@ -1,4 +1,5 @@
 mod p0;
+mod p1;
 
 pub use crate::model::Check;
 
@@ -17,5 +18,6 @@ pub(crate) use check;
 pub fn all_checks() -> Vec<Check> {
     let mut checks = Vec::new();
     p0::register(&mut checks);
+    p1::register(&mut checks);
     checks
 }

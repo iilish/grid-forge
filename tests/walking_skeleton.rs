@@ -130,16 +130,14 @@ async fn worker_retries_three_times_then_counts_failure() {
 
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     let sink: Arc<dyn EventSink> = Arc::new(ChannelSink::new(sender));
-    sink.try_send(event).expect("queue duplicate id");
+    sink.send(org, event).await.expect("queue duplicate id");
     drop(sink);
 
     let worker = tokio::spawn(worker::run(receiver, db.clone(), metrics.clone(), org));
     worker.await.expect("worker exits");
 
     let rendered = metrics.render();
-    assert!(rendered.contains("events_write_failures_total{attempt=\"1\"} 1"));
-    assert!(rendered.contains("events_write_failures_total{attempt=\"2\"} 1"));
-    assert!(rendered.contains("events_write_failures_total{attempt=\"3\"} 1"));
+    assert!(rendered.contains("events_write_failures_total 3"));
     assert!(rendered.contains("events_dropped_total{reason=\"db_error\"} 1"));
     assert!(rendered.contains("events_persisted_total 0"));
 
@@ -157,8 +155,12 @@ async fn worker_drains_five_events_before_exit() {
     let sink: Arc<dyn EventSink> = Arc::new(ChannelSink::new(sender));
 
     for _ in 0..5 {
-        sink.try_send(EventStamp::new(Utc::now(), Uuid::now_v7(), org.get()).test_event())
-            .expect("queue event");
+        sink.send(
+            org,
+            EventStamp::new(Utc::now(), Uuid::now_v7(), org.get()).test_event(),
+        )
+        .await
+        .expect("queue event");
     }
     drop(sink);
 

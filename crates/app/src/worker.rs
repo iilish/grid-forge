@@ -50,7 +50,7 @@ pub async fn run<P>(
                     break;
                 }
                 Err(store_error) => {
-                    metrics.write_failed(attempt);
+                    metrics.write_failed();
                     warn!(
                         event_id = %event.id,
                         attempt,

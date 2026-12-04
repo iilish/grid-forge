@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use chrono::{DateTime, Utc};
 use gridforge_contracts::Envelope;
 use gridforge_domain::{NewEvent, resolve_device_ts};
@@ -5,22 +7,25 @@ use prost_types::Timestamp;
 use uuid::Uuid;
 
 use crate::error::{AppError, ValidationError};
-use crate::metrics::{DropReason, Route};
+use crate::metrics::{DropReason, IngestOutcome, Route};
 use crate::port::SinkError;
 use crate::state::IngestCtx;
 
 const MAX_DEVICE_ID_CHARS: usize = 128;
 const MAX_PAYLOAD_BYTES: usize = 32 * 1024;
 
-pub fn create_ingest_event(ingest: &IngestCtx, envelope: &Envelope) -> Result<Uuid, AppError> {
-    enqueue(ingest, envelope, Route::Ingest)
+pub async fn create_ingest_event(
+    ingest: &IngestCtx,
+    envelope: &Envelope,
+) -> Result<Uuid, AppError> {
+    enqueue(ingest, envelope, Route::Ingest).await
 }
 
-pub fn create_test_event(ingest: &IngestCtx) -> Result<Uuid, AppError> {
+pub async fn create_test_event(ingest: &IngestCtx) -> Result<Uuid, AppError> {
     let stamp = EventStamp::new(Utc::now(), Uuid::now_v7(), ingest.org.get());
     let envelope = stamp.test_envelope();
 
-    enqueue(ingest, &envelope, Route::Test)
+    enqueue(ingest, &envelope, Route::Test).await
 }
 
 pub struct EventStamp {
@@ -79,22 +84,34 @@ impl EnvelopeExt for Envelope {
     }
 }
 
-fn enqueue(ingest: &IngestCtx, envelope: &Envelope, route: Route) -> Result<Uuid, AppError> {
+async fn enqueue(ingest: &IngestCtx, envelope: &Envelope, route: Route) -> Result<Uuid, AppError> {
     let stamp = EventStamp::new(Utc::now(), Uuid::now_v7(), ingest.org.get());
-    let event = envelope.to_event(&stamp)?;
+    let event = match envelope.to_event(&stamp) {
+        Ok(event) => event,
+        Err(error) => {
+            ingest.metrics.ingest_request(IngestOutcome::Rejected);
+            return Err(AppError::from(error));
+        }
+    };
     let id = event.id;
 
-    match ingest.sink.try_send(event) {
+    let started = Instant::now();
+    let outcome = ingest.sink.send(ingest.org, event).await;
+    match outcome {
         Ok(()) => {
             ingest.metrics.event_enqueued(route);
+            ingest.metrics.ingest_request(IngestOutcome::Accepted);
+            ingest.metrics.observe_produce(started.elapsed());
             Ok(id)
         }
         Err(error) => {
-            let reason = match error {
+            let reason = match &error {
                 SinkError::Full => DropReason::ChannelFull,
                 SinkError::Closed => DropReason::ChannelClosed,
+                SinkError::Broker(_) => DropReason::BrokerUnavailable,
             };
             ingest.metrics.event_dropped(reason);
+            ingest.metrics.ingest_request(IngestOutcome::Overloaded);
             Err(AppError::from(error))
         }
     }
@@ -207,7 +224,9 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let (ctx, _receiver) = state().await;
-            let error = create_ingest_event(&ctx.ingest, &envelope).unwrap_err();
+            let error = create_ingest_event(&ctx.ingest, &envelope)
+                .await
+                .unwrap_err();
             assert!(
                 matches!(error, AppError::Validation(_)),
                 "expected validation error, got {error:?}"
@@ -264,7 +283,9 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let (ctx, _receiver) = state().await;
-            let id = create_ingest_event(&ctx.ingest, &valid_envelope()).unwrap();
+            let id = create_ingest_event(&ctx.ingest, &valid_envelope())
+                .await
+                .unwrap();
             assert_eq!(id.get_version_num(), 7);
             assert!(
                 ctx.ingest
@@ -341,10 +362,12 @@ mod tests {
             let (ctx, _receiver) = state().await;
             let mut envelope = valid_envelope();
             envelope.payload = vec![0; MAX_PAYLOAD_BYTES];
-            assert!(create_ingest_event(&ctx.ingest, &envelope).is_ok());
+            assert!(create_ingest_event(&ctx.ingest, &envelope).await.is_ok());
 
             envelope.payload = vec![0; MAX_PAYLOAD_BYTES + 1];
-            let error = create_ingest_event(&ctx.ingest, &envelope).unwrap_err();
+            let error = create_ingest_event(&ctx.ingest, &envelope)
+                .await
+                .unwrap_err();
             assert!(error.detail().contains("payload"));
         });
     }
@@ -364,7 +387,7 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let (ctx, _receiver) = state().await;
-            create_test_event(&ctx.ingest).unwrap();
+            create_test_event(&ctx.ingest).await.unwrap();
             assert!(
                 ctx.ingest
                     .metrics

@@ -160,7 +160,7 @@ async fn index(State(ctx): State<AppContext>) -> Response {
 }
 
 async fn events_test(State(ctx): State<AppContext>, headers: HeaderMap) -> Response {
-    match create_test_event(&ctx.ingest) {
+    match create_test_event(&ctx.ingest).await {
         Ok(id) => {
             if wants_json(&headers) {
                 (StatusCode::ACCEPTED, Json(serde_json::json!({ "id": id }))).into_response()
@@ -215,7 +215,7 @@ async fn ingest(State(ctx): State<AppContext>, headers: HeaderMap, body: Bytes) 
         }
     };
 
-    match create_ingest_event(&ctx.ingest, &envelope) {
+    match create_ingest_event(&ctx.ingest, &envelope).await {
         Ok(id) => (StatusCode::ACCEPTED, Json(serde_json::json!({ "id": id }))).into_response(),
         Err(error) => problem(
             app_error_status(&error),
@@ -669,7 +669,11 @@ mod tests {
         let (ctx, _receiver) = state_with_capacity(1).await;
         ctx.ingest
             .sink
-            .try_send(EventStamp::new(Utc::now(), Uuid::now_v7(), Uuid::nil()).test_event())
+            .send(
+                OrgScope::new(Uuid::nil()),
+                EventStamp::new(Utc::now(), Uuid::now_v7(), Uuid::nil()).test_event(),
+            )
+            .await
             .unwrap();
 
         let response = router(ctx)
@@ -748,7 +752,11 @@ mod tests {
         let (ctx, _receiver) = state_with_capacity(1).await;
         ctx.ingest
             .sink
-            .try_send(EventStamp::new(Utc::now(), Uuid::now_v7(), Uuid::nil()).test_event())
+            .send(
+                OrgScope::new(Uuid::nil()),
+                EventStamp::new(Utc::now(), Uuid::now_v7(), Uuid::nil()).test_event(),
+            )
+            .await
             .unwrap();
 
         let response = router(ctx)

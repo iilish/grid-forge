@@ -4,4 +4,4 @@ pub mod gridforge {
     }
 }
 
-pub use gridforge::v1::Envelope;
+pub use gridforge::v1::{Envelope, Message};
