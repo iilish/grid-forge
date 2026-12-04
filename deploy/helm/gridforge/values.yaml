@@ -19,6 +19,17 @@ database:
 httpAddr: "0.0.0.0:8080"
 logFilter: "info,gridforge=debug"
 
+kafka:
+  brokers: "localhost:9092"
+  topic: "telemetry.v1"
+
+processor:
+  enabled: false
+  replicaCount: 1
+  backoffBase: 1
+  backoffMax: 60
+  resources: {}
+
 service:
   type: ClusterIP
   port: 8080
