@@ -373,7 +373,7 @@ Renders `deploy/phase-gate` with Kustomize and validates the phase-gate Job, Ser
 
 #### `just redpanda-check`
 
-Validates the Redpanda staging deployment without a cluster. It extracts the inline broker values from `deploy/argocd/apps/redpanda-staging.yaml` (the Application pulls the `redpanda` chart from `https://charts.redpanda.com`, so its values live inside the Application manifest), renders the chart with `helm template`, and validates the output against the Kubernetes 1.32 schema. It also renders `deploy/redpanda` with Kustomize and validates the topic Job that creates `telemetry.v1` (6 partitions). Run `helm repo add redpanda https://charts.redpanda.com` once first; CI does this in its own step.
+Validates the Redpanda staging and prod deployments without a cluster. It extracts the inline broker values from `deploy/argocd/apps/redpanda-staging.yaml` and `redpanda-prod.yaml` (each Application pulls the `redpanda` chart from `https://charts.redpanda.com`, so its values live inside the Application manifest), renders the chart with `helm template`, and validates the output against the Kubernetes 1.32 schema. It also renders `deploy/redpanda` and `deploy/redpanda-prod` with Kustomize and validates the topic Jobs that create `telemetry.v1` (6 partitions) against each environment's broker. Run `helm repo add redpanda https://charts.redpanda.com` once first; CI does this in its own step.
 
 #### Release workflow
 
@@ -456,7 +456,8 @@ crates/simulator               gridforge-simulator Envelope v1 load generator
 deploy/helm/gridforge          one chart, per-service values
 deploy/postgres                Postgres StatefulSet, Service and Retain StorageClass
 deploy/phase-gate              phase-gate Job, ServiceAccount and RBAC
-deploy/redpanda                Redpanda topic Job (telemetry.v1)
+deploy/redpanda                Redpanda topic Job, staging (telemetry.v1)
+deploy/redpanda-prod           Redpanda topic Job, prod (telemetry.v1)
 deploy/argocd/apps             Argo CD Applications
 deploy/envs/{staging,prod}     environment values and image digests
 deploy/proof                   proof image with kubectl, cosign and crane

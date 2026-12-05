@@ -183,7 +183,10 @@ phase-gate-check:
 redpanda-check:
     yq eval '.spec.source.helm.valuesObject' deploy/argocd/apps/redpanda-staging.yaml > /tmp/gridforge-redpanda-values.yaml
     helm template redpanda redpanda/redpanda --version 26.3.1 -f /tmp/gridforge-redpanda-values.yaml --namespace staging | kubeconform -strict -summary -kubernetes-version 1.32.0
+    yq eval '.spec.source.helm.valuesObject' deploy/argocd/apps/redpanda-prod.yaml > /tmp/gridforge-redpanda-prod-values.yaml
+    helm template redpanda redpanda/redpanda --version 26.3.1 -f /tmp/gridforge-redpanda-prod-values.yaml --namespace prod | kubeconform -strict -summary -kubernetes-version 1.32.0
     kubectl kustomize deploy/redpanda | kubeconform -strict -summary -kubernetes-version 1.32.0
+    kubectl kustomize deploy/redpanda-prod | kubeconform -strict -summary -kubernetes-version 1.32.0
 
 # Layering scan; fails on violations
 layering-check:
