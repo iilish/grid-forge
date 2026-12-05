@@ -358,7 +358,7 @@ fn set_staging_values(
     build_sha: &str,
 ) -> Result<()> {
     let expression = format!(
-        ".image.tag = \"{build_sha}\" | .image.digest = \"{digest}\" | .buildSha = \"{build_sha}\""
+        ".image.tag = \"{build_sha}\" | .image.digest = \"{digest}\" | .buildSha = \"{build_sha}\" | .migration.enabled = false | .processor.enabled = false"
     );
     let path = values_path.to_string_lossy().to_string();
     run_in(worktree, "yq", &["-i", expression.as_str(), path.as_str()])?;
