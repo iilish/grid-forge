@@ -5,6 +5,8 @@ resources:
   - postgres-prod.yaml
   - redpanda-staging.yaml
   - redpanda-topics-staging.yaml
+  - redpanda-prod.yaml
+  - redpanda-topics-prod.yaml
   - app-staging.yaml
   - app-prod.yaml
   - phase-gate.yaml

@@ -1,0 +1,48 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: gridforge-redpanda-prod
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+  labels:
+    app.kubernetes.io/part-of: gridforge
+    app.kubernetes.io/component: broker
+spec:
+  project: default
+  source:
+    repoURL: https://charts.redpanda.com
+    chart: redpanda
+    targetRevision: 26.3.1
+    helm:
+      valuesObject:
+        fullnameOverride: redpanda
+        console:
+          enabled: false
+        rbac:
+          enabled: true
+        tls:
+          enabled: false
+        resources:
+          cpu:
+            cores: 1
+          memory:
+            container:
+              max: 2Gi
+        storage:
+          persistentVolume:
+            enabled: true
+            size: 5Gi
+        statefulset:
+          replicas: 1
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: prod
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

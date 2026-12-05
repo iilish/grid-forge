@@ -12,7 +12,7 @@ kafka:
   brokers: "redpanda-0.redpanda.prod.svc:9093"
   topic: "telemetry.v1"
 processor:
-  enabled: false
+  enabled: true
   replicaCount: 1
   resources: {}
 proof:

@@ -4,6 +4,8 @@
 
 The Postgres Applications point at `deploy/postgres` on `main`. Staging syncs automatically with self-heal; prod syncs manually. The cluster-scoped `gridforge-postgres` StorageClass is applied once outside these Applications, so they never fight over the same resource.
 
+The Redpanda Applications exist per environment. `gridforge-redpanda-staging` and `gridforge-redpanda-prod` use a helm-repo source (chart `redpanda` 26.3.1) with the broker values inline, because helm-repo sources cannot read git values files. The topics Applications point at `deploy/redpanda` (staging) and `deploy/redpanda-prod` (prod) on `main`, each a one-shot idempotent Job that creates or repairs `telemetry.v1` against that environment's broker. Both broker apps sync automatically (sync-wave `0`), the topics apps follow at sync-wave `1`.
+
 The app Applications each use one source:
 
 - `gridforge-staging`: chart and values from `deploy`, automatic sync. The release workflow keeps the chart mirror and complete staging values on `deploy`.
