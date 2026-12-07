@@ -22,11 +22,34 @@ paths:
       tags: [console]
       summary: Server-rendered event dashboard
       description: |
-        Returns the HTML dashboard with `data-build-sha`, database status and
-        the 20 most recent events. The page refreshes itself every second.
+        Returns the HTML dashboard with `data-build-sha`, database status, the
+        device table and the 20 most recent events. Tables poll their
+        fragments every second with HTMX; the page no longer meta-refreshes.
       responses:
         "200":
           description: Dashboard HTML
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            text/html:
+              schema:
+                type: string
+        "503":
+          $ref: "#/components/responses/Problem"
+
+  /devices:
+    get:
+      operationId: getDevicesFragment
+      tags: [console]
+      summary: Device table HTML fragment
+      description: |
+        Returns the device table fragment (device id, power, state of charge,
+        voltage, last-seen age). Devices silent for more than three minutes
+        are flagged stale. Polled by the dashboard with HTMX every second.
+      responses:
+        "200":
+          description: Device table fragment HTML
           headers:
             x-request-id:
               $ref: "#/components/headers/RequestId"

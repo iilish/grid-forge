@@ -17,9 +17,11 @@ use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use tracing::error;
 
+use chrono::Utc;
+
 use gridforge_app::{
-    AppContext, AppError, Metrics, RecentEvent, create_ingest_event, create_test_event, readiness,
-    recent_events,
+    AppContext, AppError, DeviceStateRow, Metrics, RecentEvent, create_ingest_event,
+    create_test_event, device_states, format_age, readiness, recent_events,
 };
 use gridforge_contracts::Envelope;
 use prost::Message;
@@ -29,12 +31,17 @@ use crate::BUILD_SHA;
 const BODY_LIMIT: usize = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const DASHBOARD_TIMEOUT: Duration = Duration::from_secs(2);
+const DEVICE_LIMIT: i64 = 50;
+const STALE_AFTER_SECONDS: i64 = 180;
+const HTMX_JS: &str = include_str!("htmx.min.js");
 
 pub fn router(ctx: AppContext) -> Router {
     let metrics = ctx.ingest.metrics.clone();
 
     Router::new()
         .route("/", get(index))
+        .route("/devices", get(devices_fragment))
+        .route("/htmx.js", get(htmx_js))
         .route("/events/test", post(events_test))
         .route("/ingest", post(ingest))
         .route("/healthz", get(healthz))
@@ -121,6 +128,7 @@ fn method_label(method: &str) -> &'static str {
 fn route_label(path: &str) -> &'static str {
     match path {
         "/" => "/",
+        "/devices" => "/devices",
         "/events/test" => "/events/test",
         "/ingest" => "/ingest",
         "/healthz" => "/healthz",
@@ -142,21 +150,63 @@ fn status_class(status: StatusCode) -> &'static str {
 }
 
 async fn index(State(ctx): State<AppContext>) -> Response {
-    let (db_up, events) =
-        match tokio::time::timeout(DASHBOARD_TIMEOUT, recent_events(&ctx.query, 20)).await {
-            Ok(Ok(events)) => (true, events),
-            Ok(Err(error)) => {
-                error!(error = %error, "dashboard query failed");
-                (false, Vec::new())
+    let (db_up, events, devices) = match tokio::time::timeout(DASHBOARD_TIMEOUT, async {
+        tokio::join!(
+            recent_events(&ctx.query, 20),
+            device_states(&ctx.query, DEVICE_LIMIT)
+        )
+    })
+    .await
+    {
+        Ok((events, devices)) => match (events, devices) {
+            (Ok(events), Ok(devices)) => (true, events, devices),
+            (events, devices) => {
+                if let Err(error) = events {
+                    error!(error = %error, "dashboard events query failed");
+                }
+                if let Err(error) = devices {
+                    error!(error = %error, "dashboard devices query failed");
+                }
+                (false, Vec::new(), Vec::new())
             }
-            Err(_) => {
-                error!("dashboard query timed out");
-                (false, Vec::new())
-            }
-        };
+        },
+        Err(_) => {
+            error!("dashboard query timed out");
+            (false, Vec::new(), Vec::new())
+        }
+    };
 
-    let body = render_dashboard(db_up, &events);
+    let body = render_dashboard(db_up, &events, &devices);
     ([(CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
+}
+
+async fn devices_fragment(State(ctx): State<AppContext>) -> Response {
+    let devices = match tokio::time::timeout(
+        DASHBOARD_TIMEOUT,
+        device_states(&ctx.query, DEVICE_LIMIT),
+    )
+    .await
+    {
+        Ok(Ok(devices)) => devices,
+        Ok(Err(error)) => {
+            error!(error = %error, "devices query failed");
+            Vec::new()
+        }
+        Err(_) => {
+            error!("devices query timed out");
+            Vec::new()
+        }
+    };
+
+    let body = render_devices_fragment(&devices);
+    ([(CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
+}
+
+async fn htmx_js() -> impl IntoResponse {
+    (
+        [(CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        HTMX_JS,
+    )
 }
 
 async fn events_test(State(ctx): State<AppContext>, headers: HeaderMap) -> Response {
@@ -359,24 +409,25 @@ struct Readiness {
     draining: bool,
 }
 
-fn render_dashboard(db_up: bool, events: &[RecentEvent]) -> String {
+fn render_dashboard(db_up: bool, events: &[RecentEvent], devices: &[DeviceStateRow]) -> String {
     let mut html = String::new();
     let db = if db_up { "up" } else { "down" };
 
     let _ = write!(
         html,
-        r#"<!doctype html>
+        r##"<!doctype html>
 <html lang="en" data-build-sha="{sha}">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="refresh" content="1">
 <title>GridForge</title>
+<script src="/htmx.js" defer></script>
 <style>
 body {{ font-family: system-ui, sans-serif; margin: 2rem; color: #1f2933; }}
 table {{ border-collapse: collapse; width: 100%; }}
 th, td {{ border-bottom: 1px solid #d9e2ec; padding: .45rem; text-align: left; }}
 code {{ font-size: .85rem; }}
 .muted {{ color: #627d98; }}
+.stale {{ color: #ab091e; font-weight: 600; }}
 </style>
 </head>
 <body>
@@ -386,9 +437,16 @@ code {{ font-size: .85rem; }}
 <form method="post" action="/events/test">
 <button type="submit">send test event</button>
 </form>
+<h2>Devices</h2>
+<div id="devices" hx-get="/devices" hx-trigger="every 1s">
+{devices_fragment}
+</div>
 <h2>Recent events</h2>
-"#,
+<div id="events" hx-get="/" hx-select="#events-table" hx-trigger="every 1s">
+<div id="events-table">
+"##,
         sha = html_escape(BUILD_SHA),
+        devices_fragment = render_devices_fragment(devices),
     );
 
     if events.is_empty() {
@@ -416,8 +474,48 @@ code {{ font-size: .85rem; }}
         html.push_str("</tbody>\n</table>\n");
     }
 
-    html.push_str("</main>\n</body>\n</html>\n");
+    html.push_str("</div>\n</div>\n</main>\n</body>\n</html>\n");
     html
+}
+
+fn render_devices_fragment(devices: &[DeviceStateRow]) -> String {
+    let mut html = String::new();
+
+    if devices.is_empty() {
+        html.push_str("<p class=\"muted\">No devices yet.</p>\n");
+        return html;
+    }
+
+    html.push_str(
+        "<table>\n<thead><tr><th>device</th><th>power</th><th>soc</th><th>voltage</th><th>last seen</th></tr></thead>\n<tbody>\n",
+    );
+    for state in devices {
+        let age_seconds = (Utc::now() - state.last_seen_ts).num_seconds();
+        let stale = if age_seconds >= STALE_AFTER_SECONDS {
+            " <span class=\"stale\">stale</span>"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            html,
+            "<tr><td>{device}</td><td>{power}</td><td>{soc}</td><td>{voltage}</td><td>{age}{stale}</td></tr>",
+            device = html_escape(&state.device_id),
+            power = format_option_number(state.power),
+            soc = format_option_number(state.state_of_charge),
+            voltage = format_option_number(state.voltage),
+            age = format_age(age_seconds),
+        );
+    }
+    html.push_str("</tbody>\n</table>\n");
+    html
+}
+
+fn format_option_number(value: Option<f64>) -> String {
+    match value {
+        None => "&mdash;".to_string(),
+        Some(value) if value.fract() == 0.0 => format!("{}", value as i64),
+        Some(value) => format!("{value}"),
+    }
 }
 
 fn html_escape(value: &str) -> String {
@@ -451,10 +549,13 @@ mod tests {
 
     #[test]
     fn dashboard_has_build_sha_marker() {
-        let html = render_dashboard(true, &[]);
+        let html = render_dashboard(true, &[], &[]);
 
         assert!(html.contains(&format!("data-build-sha=\"{BUILD_SHA}\"")));
         assert!(html.contains("db <strong>up</strong>"));
+        assert!(!html.contains("http-equiv=\"refresh\""));
+        assert!(html.contains("hx-get=\"/devices\""));
+        assert!(html.contains("hx-select=\"#events-table\""));
     }
 
     #[test]
@@ -468,11 +569,43 @@ mod tests {
             payload_type: "text/plain".to_string(),
         };
 
-        let html = render_dashboard(true, &[event]);
+        let html = render_dashboard(true, &[event], &[]);
 
         assert!(!html.contains("<script>"));
         assert!(html.contains("&lt;script&gt;"));
         assert!(html.contains("&lt;b&gt;payload&lt;/b&gt;"));
+    }
+
+    #[test]
+    fn devices_fragment_renders_escaped_rows_and_stale_flag() {
+        let fresh = DeviceStateRow {
+            device_id: "meter-<1>".to_string(),
+            power: Some(1099.0),
+            state_of_charge: None,
+            voltage: Some(230.5),
+            boot_count: 0,
+            seq: 999,
+            last_seen_ts: Utc::now(),
+        };
+        let stale = DeviceStateRow {
+            device_id: "meter-old".to_string(),
+            power: None,
+            state_of_charge: None,
+            voltage: None,
+            boot_count: 0,
+            seq: 1,
+            last_seen_ts: Utc::now() - chrono::Duration::seconds(600),
+        };
+
+        let html = render_devices_fragment(&[fresh, stale]);
+
+        assert!(html.contains("meter-&lt;1&gt;"));
+        assert!(html.contains(">1099<"));
+        assert!(html.contains("230.5"));
+        assert!(html.contains("&mdash;"));
+        assert!(html.contains("10 minutes ago"));
+        assert!(html.contains("stale"));
+        assert!(!html.contains("meter-<1>"));
     }
 
     #[tokio::test]

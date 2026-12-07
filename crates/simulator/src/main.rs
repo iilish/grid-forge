@@ -5,7 +5,6 @@ use chrono::{DateTime, Utc};
 use gridforge_contracts::Envelope;
 use prost::Message;
 use prost_types::Timestamp;
-use uuid::Uuid;
 
 const DEFAULT_URL: &str = "http://localhost:8080";
 const DEFAULT_ORG_ID: &str = "00000000-0000-0000-0000-000000000001";
@@ -17,6 +16,7 @@ struct Args {
     interval_ms: u64,
     org_id: String,
     device_id: String,
+    devices: u64,
 }
 
 fn main() {
@@ -36,29 +36,38 @@ fn run() -> Result<(), String> {
     );
     let endpoint = format!("{}/ingest", args.url.trim_end_matches('/'));
 
-    for index in 0..args.count {
-        let now = Utc::now();
-        let envelope = build_envelope(&args.org_id, &args.device_id, index as i64, now);
-        let response = client
-            .post(&endpoint)
-            .header("content-type", "application/x-protobuf")
-            .send(envelope.encode_to_vec())
-            .map_err(|error| format!("POST {endpoint}: {error}"))?;
+    let mut sent = 0_u64;
+    for device in 1..=args.devices {
+        let device_id = if args.devices > 1 {
+            format!("{}-{device}", args.device_id)
+        } else {
+            args.device_id.clone()
+        };
+        for index in 0..args.count {
+            let now = Utc::now();
+            let envelope = build_envelope(&args.org_id, &device_id, index as i64, now);
+            let response = client
+                .post(&endpoint)
+                .header("content-type", "application/x-protobuf")
+                .send(envelope.encode_to_vec())
+                .map_err(|error| format!("POST {endpoint}: {error}"))?;
 
-        let status = response.status().as_u16();
-        if status != 202 {
-            let body = response.into_body().read_to_string().unwrap_or_default();
-            return Err(format!(
-                "POST {endpoint}: expected 202, got {status}: {body}"
-            ));
-        }
+            let status = response.status().as_u16();
+            if status != 202 {
+                let body = response.into_body().read_to_string().unwrap_or_default();
+                return Err(format!(
+                    "POST {endpoint}: expected 202, got {status}: {body}"
+                ));
+            }
+            sent += 1;
 
-        if args.interval_ms > 0 && index + 1 < args.count {
-            std::thread::sleep(Duration::from_millis(args.interval_ms));
+            if args.interval_ms > 0 && index + 1 < args.count {
+                std::thread::sleep(Duration::from_millis(args.interval_ms));
+            }
         }
     }
 
-    println!("sent {} envelope(s) to {endpoint}", args.count);
+    println!("sent {sent} envelope(s) to {endpoint}");
     Ok(())
 }
 
@@ -73,8 +82,12 @@ fn build_envelope(org_id: &str, device_id: &str, seq: i64, now: DateTime<Utc>) -
             seconds: now.timestamp(),
             nanos: now.timestamp_subsec_nanos() as i32,
         }),
-        payload: format!("simulator-{}", Uuid::now_v7()).into_bytes(),
-        payload_type: "text/plain".to_string(),
+        payload: format!(
+            "{{\"power_w\":{},\"soc\":55.5,\"voltage\":230.0}}",
+            100 + seq
+        )
+        .into_bytes(),
+        payload_type: "application/json".to_string(),
     }
 }
 
@@ -85,6 +98,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         interval_ms: 0,
         org_id: DEFAULT_ORG_ID.to_string(),
         device_id: DEFAULT_DEVICE_ID.to_string(),
+        devices: 1,
     };
 
     let mut args = args.peekable();
@@ -107,12 +121,20 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--org-id" => parsed.org_id = value("--org-id")?,
             "--device-id" => parsed.device_id = value("--device-id")?,
+            "--devices" => {
+                parsed.devices = value("--devices")?
+                    .parse()
+                    .map_err(|_| "--devices must be a positive integer".to_string())?;
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
 
     if parsed.count == 0 {
         return Err("--count must be greater than zero".to_string());
+    }
+    if parsed.devices == 0 {
+        return Err("--devices must be greater than zero".to_string());
     }
 
     Ok(parsed)
@@ -134,6 +156,7 @@ mod tests {
         assert_eq!(parsed.interval_ms, 0);
         assert_eq!(parsed.org_id, DEFAULT_ORG_ID);
         assert_eq!(parsed.device_id, DEFAULT_DEVICE_ID);
+        assert_eq!(parsed.devices, 1);
     }
 
     #[test]
@@ -149,6 +172,8 @@ mod tests {
             "00000000-0000-0000-0000-000000000002",
             "--device-id",
             "meter-1",
+            "--devices",
+            "20",
         ])
         .unwrap();
         assert_eq!(parsed.url, "http://example:9000");
@@ -156,11 +181,13 @@ mod tests {
         assert_eq!(parsed.interval_ms, 5);
         assert_eq!(parsed.org_id, "00000000-0000-0000-0000-000000000002");
         assert_eq!(parsed.device_id, "meter-1");
+        assert_eq!(parsed.devices, 20);
     }
 
     #[test]
-    fn rejects_zero_count_and_unknown_flags() {
+    fn rejects_zero_count_devices_and_unknown_flags() {
         assert!(args(&["--count", "0"]).is_err());
+        assert!(args(&["--devices", "0"]).is_err());
         assert!(args(&["--wat"]).is_err());
     }
 
@@ -178,8 +205,10 @@ mod tests {
         assert_eq!(decoded.org_id, "00000000-0000-0000-0000-000000000001");
         assert_eq!(decoded.device_id, "meter-1");
         assert_eq!(decoded.seq, 7);
-        assert_eq!(decoded.payload_type, "text/plain");
-        assert!(!decoded.payload.is_empty());
+        assert_eq!(decoded.payload_type, "application/json");
+        let payload = String::from_utf8(decoded.payload).unwrap();
+        assert!(payload.contains("\"power_w\":107"));
+        assert!(payload.contains("\"soc\":55.5"));
         assert!(decoded.device_ts.is_some());
     }
 }

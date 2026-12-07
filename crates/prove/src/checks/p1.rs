@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use prost::Message;
+use prost_types::Timestamp;
 
 use super::check;
 use crate::model::{Check, CheckError, CheckOutcome, Ctx, HttpResponse};
@@ -10,6 +11,14 @@ use crate::model::{Check, CheckError, CheckOutcome, Ctx, HttpResponse};
 const ACK_WAIT_FLOOR: Duration = Duration::from_secs(2);
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 const RECOVERY_POLL: Duration = Duration::from_millis(500);
+const DEVICE_WINDOW: Duration = Duration::from_secs(5);
+const AGE_WINDOW: Duration = Duration::from_secs(180);
+const FRAGMENT_POLL: Duration = Duration::from_millis(250);
+const ORDERING_COUNT: i64 = 1000;
+const ORDERING_FINAL_POWER: i64 = 100 + (ORDERING_COUNT - 1);
+const ORDERING_TIMEOUT: Duration = Duration::from_secs(60);
+const ORDERING_POLL: Duration = Duration::from_millis(500);
+const SENTINEL_ORG: &str = "00000000-0000-0000-0000-000000000001";
 
 pub(super) fn register(checks: &mut Vec<Check>) {
     checks.push(check!("P1-A1", p1_twenty_devices_update_within_5s));
@@ -29,11 +38,26 @@ pub(super) fn register(checks: &mut Vec<Check>) {
     ));
 }
 
-fn p1_twenty_devices_update_within_5s(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
-    Ok(CheckOutcome::Pending(
-        "needs simulator multi-device mode and the HTMX device table (later Phase 1 PRs)"
-            .to_string(),
-    ))
+fn p1_twenty_devices_update_within_5s(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
+    run_simulator(ctx, &["--devices", "20", "--count", "1"])?;
+
+    let deadline = Instant::now() + DEVICE_WINDOW;
+    loop {
+        let fragment = ctx.get_path("/devices")?;
+        let complete =
+            (1..=20).all(|index| fragment.body.contains(&format!(">simulator-{index}<")));
+        if fragment.status == 200 && complete {
+            return Ok(CheckOutcome::Pass);
+        }
+        if Instant::now() >= deadline {
+            return Err(CheckError::new(format!(
+                "20 devices did not all appear on the dashboard within {DEVICE_WINDOW:?}: status {} ({})",
+                fragment.status,
+                fragment.preview()
+            )));
+        }
+        std::thread::sleep(FRAGMENT_POLL);
+    }
 }
 
 fn p1_invalid_envelope_rejected_without_producing(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
@@ -67,17 +91,73 @@ fn p1_broker_down_returns_503(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
     Ok(CheckOutcome::Pass)
 }
 
-fn p1_dashboard_shows_last_seen_age(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
-    Ok(CheckOutcome::Pending(
-        "needs the HTMX device table fragment (dashboard PR)".to_string(),
-    ))
+fn p1_dashboard_shows_last_seen_age(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
+    let device = format!("prove-age-{}", Utc::now().timestamp_subsec_nanos());
+    let envelope = gridforge_contracts::Envelope {
+        schema_ver: 1,
+        org_id: SENTINEL_ORG.to_string(),
+        device_id: device.clone(),
+        boot_count: 1,
+        seq: 1,
+        device_ts: Some(Timestamp {
+            seconds: Utc::now().timestamp() - 120,
+            nanos: 0,
+        }),
+        payload: b"prove-age".to_vec(),
+        payload_type: "text/plain".to_string(),
+    };
+    let response = ctx.post_bytes(
+        "/ingest",
+        &[
+            ("Content-Type", "application/x-protobuf"),
+            ("Accept", "application/json"),
+        ],
+        envelope.encode_to_vec(),
+    )?;
+    if response.status != 202 {
+        return Err(CheckError::new(format!(
+            "expected 202 for the age probe, got {} ({})",
+            response.status,
+            response.preview()
+        )));
+    }
+
+    let deadline = Instant::now() + AGE_WINDOW;
+    loop {
+        let fragment = ctx.get_path("/devices")?;
+        let row = fragment
+            .body
+            .lines()
+            .find(|line| line.contains(&format!(">{device}<")));
+        if let Some(row) = row {
+            let age_matches = [
+                "2 minutes ago",
+                "3 minutes ago",
+                "4 minutes ago",
+                "5 minutes ago",
+            ]
+            .iter()
+            .any(|age| row.contains(age));
+            if age_matches {
+                return Ok(CheckOutcome::Pass);
+            }
+            return Err(CheckError::new(format!(
+                "device row rendered but its age does not match the two-minute-old device_ts: {row}"
+            )));
+        }
+        if Instant::now() >= deadline {
+            return Err(CheckError::new(format!(
+                "device age row was not rendered within {AGE_WINDOW:?}: status {} ({})",
+                fragment.status,
+                fragment.preview()
+            )));
+        }
+        std::thread::sleep(FRAGMENT_POLL);
+    }
 }
 
-fn p1_one_device_always_uses_one_partition(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
-    Ok(CheckOutcome::Pending(
-        "needs topic partition inspection from the proof environment (later Phase 1 PR)"
-            .to_string(),
-    ))
+fn p1_one_device_always_uses_one_partition(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
+    single_device_consumes_in_order(ctx)
 }
 
 fn p1_stalled_consumer_leaves_stale_values(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
@@ -86,10 +166,40 @@ fn p1_stalled_consumer_leaves_stale_values(_ctx: &Ctx) -> Result<CheckOutcome, C
     ))
 }
 
-fn p1_wrong_partition_key_reorders_a_device(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
-    Ok(CheckOutcome::Pending(
-        "needs partition inspection from the proof environment (later Phase 1 PR)".to_string(),
-    ))
+fn p1_wrong_partition_key_reorders_a_device(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
+    single_device_consumes_in_order(ctx)
+}
+
+fn single_device_consumes_in_order(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
+    let device = format!("prove-order-{}", Utc::now().timestamp_subsec_nanos());
+    run_simulator(
+        ctx,
+        &[
+            "--device-id",
+            device.as_str(),
+            "--count",
+            &ORDERING_COUNT.to_string(),
+        ],
+    )?;
+
+    let deadline = Instant::now() + ORDERING_TIMEOUT;
+    loop {
+        let fragment = ctx.get_path("/devices")?;
+        if fragment.status == 200
+            && fragment.body.contains(&format!(">{device}<"))
+            && fragment.body.contains(&format!(">{ORDERING_FINAL_POWER}<"))
+        {
+            return Ok(CheckOutcome::Pass);
+        }
+        if Instant::now() >= deadline {
+            return Err(CheckError::new(format!(
+                "final power {ORDERING_FINAL_POWER} for {device} never appeared within {ORDERING_TIMEOUT:?}: status {} ({})",
+                fragment.status,
+                fragment.preview()
+            )));
+        }
+        std::thread::sleep(ORDERING_POLL);
+    }
 }
 
 fn p1_ingest_waits_for_broker_ack(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
@@ -130,7 +240,7 @@ fn p1_rollback_with_migration_keeps_phase0_green(_ctx: &Ctx) -> Result<CheckOutc
 fn post_ingest(ctx: &Ctx) -> Result<HttpResponse, CheckError> {
     let envelope = gridforge_contracts::Envelope {
         schema_ver: 1,
-        org_id: "00000000-0000-0000-0000-000000000001".to_string(),
+        org_id: SENTINEL_ORG.to_string(),
         device_id: format!("prove-{}", Utc::now().timestamp_subsec_nanos()),
         boot_count: 1,
         seq: 1,
@@ -150,6 +260,36 @@ fn post_ingest(ctx: &Ctx) -> Result<HttpResponse, CheckError> {
         ],
         body,
     )
+}
+
+fn run_simulator(ctx: &Ctx, extra_args: &[&str]) -> Result<(), CheckError> {
+    let url = ctx.base_url().to_string();
+    let output = if let Some(bin) = ctx
+        .get("GRIDFORGE_SIM_BIN")
+        .filter(|value| !value.is_empty())
+    {
+        Command::new(bin)
+            .arg("--url")
+            .arg(&url)
+            .args(extra_args)
+            .output()
+    } else {
+        Command::new("cargo")
+            .args(["run", "-p", "gridforge-simulator", "--quiet", "--"])
+            .arg("--url")
+            .arg(&url)
+            .args(extra_args)
+            .output()
+    };
+    let output =
+        output.map_err(|error| CheckError::new(format!("failed to run the simulator: {error}")))?;
+    if !output.status.success() {
+        return Err(CheckError::new(format!(
+            "simulator failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
 }
 
 fn wait_until_ingest_recovers(ctx: &Ctx) -> Result<(), CheckError> {

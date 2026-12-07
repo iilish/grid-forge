@@ -84,24 +84,24 @@ impl EnvelopeExt for Envelope {
     }
 }
 
-async fn enqueue(ingest: &IngestCtx, envelope: &Envelope, route: Route) -> Result<Uuid, AppError> {
-    let stamp = EventStamp::new(Utc::now(), Uuid::now_v7(), ingest.org.get());
+async fn enqueue(ctx: &IngestCtx, envelope: &Envelope, route: Route) -> Result<Uuid, AppError> {
+    let stamp = EventStamp::new(Utc::now(), Uuid::now_v7(), ctx.org.get());
     let event = match envelope.to_event(&stamp) {
         Ok(event) => event,
         Err(error) => {
-            ingest.metrics.ingest_request(IngestOutcome::Rejected);
+            ctx.metrics.ingest_request(IngestOutcome::Rejected);
             return Err(AppError::from(error));
         }
     };
     let id = event.id;
 
     let started = Instant::now();
-    let outcome = ingest.sink.send(ingest.org, event).await;
+    let outcome = ctx.sink.send(ctx.org, event).await;
     match outcome {
         Ok(()) => {
-            ingest.metrics.event_enqueued(route);
-            ingest.metrics.ingest_request(IngestOutcome::Accepted);
-            ingest.metrics.observe_produce(started.elapsed());
+            ctx.metrics.event_enqueued(route);
+            ctx.metrics.ingest_request(IngestOutcome::Accepted);
+            ctx.metrics.observe_produce(started.elapsed());
             Ok(id)
         }
         Err(error) => {
@@ -110,8 +110,8 @@ async fn enqueue(ingest: &IngestCtx, envelope: &Envelope, route: Route) -> Resul
                 SinkError::Closed => DropReason::ChannelClosed,
                 SinkError::Broker(_) => DropReason::BrokerUnavailable,
             };
-            ingest.metrics.event_dropped(reason);
-            ingest.metrics.ingest_request(IngestOutcome::Overloaded);
+            ctx.metrics.event_dropped(reason);
+            ctx.metrics.ingest_request(IngestOutcome::Overloaded);
             Err(AppError::from(error))
         }
     }
