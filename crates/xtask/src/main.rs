@@ -14,6 +14,7 @@ const FORBIDDEN_IN_APP: &[&str] = &["axum::", "tower::", "sea_orm::", "sqlx::", 
 const FORBIDDEN_IN_STORE: &[&str] = &["anyhow::"];
 const FORBIDDEN_IN_KAFKA: &[&str] = &["axum::", "anyhow::"];
 const FORBIDDEN_IN_CONFIG: &[&str] = &["anyhow::"];
+const ARGO_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
 
 mod promote;
 
@@ -170,6 +171,7 @@ fn drill_rollback(args: &[String]) -> Result<()> {
     let namespace = env::var("STAGING_NAMESPACE").unwrap_or_else(|_| "staging".to_string());
     let deployment =
         env::var("STAGING_DEPLOYMENT").unwrap_or_else(|_| "gridforge-staging".to_string());
+    let argo_app = env::var("STAGING_ARGO_APP").unwrap_or_else(|_| "gridforge-staging".to_string());
     let worktree = repo_root.join("target").join("rollback-drill");
     if worktree.exists() {
         bail!(
@@ -197,6 +199,7 @@ fn drill_rollback(args: &[String]) -> Result<()> {
         &worktree,
         &namespace,
         &deployment,
+        &argo_app,
         &second_digest,
         build_sha.as_deref(),
     );
@@ -229,6 +232,7 @@ fn drill_in_worktree(
     worktree: &Path,
     namespace: &str,
     deployment: &str,
+    argo_app: &str,
     second_digest: &str,
     build_sha: Option<&str>,
 ) -> Result<()> {
@@ -300,22 +304,24 @@ fn drill_in_worktree(
     };
 
     set_staging_values(worktree, &values_path, second_digest, &second_sha)?;
-    commit_and_push(
+    let d2_revision = commit_and_push(
         worktree,
         &["deploy/envs/staging/values.yaml"],
         &format!("chore: rollback drill deploy {second_sha}"),
     )?;
     wait_for_digest(repo_root, namespace, deployment, second_digest)?;
+    wait_for_argo_idle(repo_root, argo_app, &d2_revision)?;
 
     let started_at = Utc::now();
     fs::write(&values_path, &original)
         .with_context(|| format!("failed to restore {}", values_path.display()))?;
-    commit_and_push(
+    let restore_revision = commit_and_push(
         worktree,
         &["deploy/envs/staging/values.yaml"],
         &format!("chore: rollback drill restore {first_sha}"),
     )?;
     wait_for_digest(repo_root, namespace, deployment, &first_digest)?;
+    wait_for_argo_idle(repo_root, argo_app, &restore_revision)?;
     let finished_at = Utc::now();
     let seconds = finished_at
         .signed_duration_since(started_at)
@@ -365,7 +371,7 @@ fn set_staging_values(
     Ok(())
 }
 
-fn commit_and_push(worktree: &Path, paths: &[&str], message: &str) -> Result<()> {
+fn commit_and_push(worktree: &Path, paths: &[&str], message: &str) -> Result<String> {
     let mut add = vec!["add".to_string()];
     add.extend(paths.iter().map(|path| path.to_string()));
     run_in_owned(worktree, "git", &add)?;
@@ -383,7 +389,8 @@ fn commit_and_push(worktree: &Path, paths: &[&str], message: &str) -> Result<()>
         ],
     )?;
     run_in(worktree, "git", &["push", "origin", "HEAD:deploy"])?;
-    Ok(())
+    let revision = run_in(worktree, "git", &["rev-parse", "HEAD"])?;
+    Ok(String::from_utf8_lossy(&revision.stdout).trim().to_string())
 }
 
 fn wait_for_digest(
@@ -440,6 +447,37 @@ fn wait_for_digest(
             bail!("timed out waiting for staging digest {digest}; current digest is {current}");
         }
         sleep(Duration::from_secs(3));
+    }
+}
+
+fn wait_for_argo_idle(repo_root: &Path, app: &str, revision: &str) -> Result<()> {
+    let deadline = Instant::now() + ARGO_IDLE_TIMEOUT;
+    loop {
+        let status = kubectl_value(
+            repo_root,
+            &[
+                "get",
+                "application",
+                app,
+                "-n",
+                "argocd",
+                "-o",
+                "jsonpath={.status.sync.revision} {.status.health.status} {.status.operationState.finishedAt}",
+            ],
+        )?;
+        let mut fields = status.split_whitespace();
+        let synced = fields.next().unwrap_or_default();
+        let health = fields.next().unwrap_or_default();
+        let finished_at = fields.next().unwrap_or_default();
+        if synced == revision && health == "Healthy" && !finished_at.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            bail!(
+                "timed out waiting for Argo application {app} to settle at {revision}; synced={synced} health={health} operation finished_at={finished_at}"
+            );
+        }
+        sleep(Duration::from_secs(5));
     }
 }
 
