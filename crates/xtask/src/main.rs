@@ -29,6 +29,12 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Some("drill-digests") => {
+            if let Err(error) = drill_digests() {
+                eprintln!("drill-digests failed: {error:#}");
+                std::process::exit(1);
+            }
+        }
         Some("prod-promote") => {
             let rest: Vec<String> = args.collect();
             if let Err(error) = promote::prod_promote(&rest) {
@@ -46,8 +52,9 @@ fn main() {
         _ => {
             eprintln!("usage: cargo xtask check-layering");
             eprintln!(
-                "       cargo xtask drill-rollback <sha256:digest> [--build-sha <sha>] [--legacy-image]"
+                "       cargo xtask drill-rollback <sha256:digest>|--previous [--build-sha <sha>] [--legacy-image]"
             );
+            eprintln!("       cargo xtask drill-digests");
             eprintln!("       cargo xtask prod-promote [--dry-run]");
             eprintln!("       cargo xtask prod-sync [--dry-run] [--timeout <seconds>]");
             std::process::exit(64);
@@ -145,6 +152,7 @@ fn drill_rollback(args: &[String]) -> Result<()> {
     let mut second_digest = None;
     let mut build_sha = None;
     let mut legacy_image = false;
+    let mut previous = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -156,6 +164,9 @@ fn drill_rollback(args: &[String]) -> Result<()> {
             "--legacy-image" => {
                 legacy_image = true;
             }
+            "--previous" => {
+                previous = true;
+            }
             value if value.starts_with("sha256:") && second_digest.is_none() => {
                 second_digest = Some(value.to_string());
             }
@@ -164,10 +175,22 @@ fn drill_rollback(args: &[String]) -> Result<()> {
         index += 1;
     }
 
-    let second_digest = second_digest.context("missing second image digest")?;
-    if !is_digest(&second_digest) {
-        bail!("second digest must be a full sha256 digest");
+    if previous && second_digest.is_some() {
+        bail!("pass either a digest or --previous, not both");
     }
+    if previous && build_sha.is_some() {
+        bail!("--build-sha is not needed with --previous; the history entry carries it");
+    }
+    let second_digest = match (second_digest, previous) {
+        (Some(digest), false) => {
+            if !is_digest(&digest) {
+                bail!("second digest must be a full sha256 digest");
+            }
+            Some(digest)
+        }
+        (None, false) => bail!("missing second image digest (or pass --previous)"),
+        _ => None,
+    };
 
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -209,7 +232,7 @@ fn drill_rollback(args: &[String]) -> Result<()> {
         &repo_root,
         &worktree,
         &target,
-        &second_digest,
+        second_digest.as_deref(),
         build_sha.as_deref(),
         legacy_image,
     );
@@ -247,7 +270,7 @@ fn drill_in_worktree(
     repo_root: &Path,
     worktree: &Path,
     target: &StagingTarget,
-    second_digest: &str,
+    second_digest: Option<&str>,
     build_sha: Option<&str>,
     legacy_image: bool,
 ) -> Result<()> {
@@ -285,46 +308,61 @@ fn drill_in_worktree(
     if first_digest.is_empty() || first_sha.is_empty() {
         bail!("staging deployment is missing the build SHA or image digest annotation");
     }
-    if first_digest == second_digest {
-        bail!("second digest equals the current staging digest");
-    }
 
-    let second_sha = match build_sha {
-        Some(sha) => sha.to_string(),
-        None => {
-            let values_arg = values_path.to_string_lossy().to_string();
-            let repository = run_in(
-                worktree,
-                "yq",
-                &["-r", ".image.repository", values_arg.as_str()],
-            )?;
-            let repository = String::from_utf8(repository.stdout)
-                .context("yq repository output is not UTF-8")?
-                .trim()
-                .to_string();
-            if repository.is_empty() {
-                bail!("staging values have no image.repository");
+    let (second_digest, second_sha) = match second_digest {
+        Some(digest) => {
+            if first_digest == digest {
+                bail!("second digest equals the current staging digest");
             }
-            let image = format!("{repository}@{second_digest}");
-            let config = run_in(repo_root, "crane", &["config", &image])
-                .context("failed to read the second image metadata; pass --build-sha")?;
-            let config: Value = serde_json::from_slice(&config.stdout)
-                .context("crane config output is not JSON")?;
-            config
-                .pointer("/config/Labels/org.opencontainers.image.revision")
-                .and_then(Value::as_str)
-                .filter(|sha| !sha.is_empty())
-                .context(
-                    "second image has no org.opencontainers.image.revision label; pass --build-sha",
-                )?
-                .to_string()
+            let second_sha = match build_sha {
+                Some(sha) => sha.to_string(),
+                None => {
+                    let values_arg = values_path.to_string_lossy().to_string();
+                    let repository = run_in(
+                        worktree,
+                        "yq",
+                        &["-r", ".image.repository", values_arg.as_str()],
+                    )?;
+                    let repository = String::from_utf8(repository.stdout)
+                        .context("yq repository output is not UTF-8")?
+                        .trim()
+                        .to_string();
+                    if repository.is_empty() {
+                        bail!("staging values have no image.repository");
+                    }
+                    let image = format!("{repository}@{digest}");
+                    let config = run_in(repo_root, "crane", &["config", &image])
+                        .context("failed to read the second image metadata; pass --build-sha")?;
+                    let config: Value = serde_json::from_slice(&config.stdout)
+                        .context("crane config output is not JSON")?;
+                    config
+                        .pointer("/config/Labels/org.opencontainers.image.revision")
+                        .and_then(Value::as_str)
+                        .filter(|sha| !sha.is_empty())
+                        .context(
+                            "second image has no org.opencontainers.image.revision label; pass --build-sha",
+                        )?
+                        .to_string()
+                }
+            };
+            (digest.to_string(), second_sha)
+        }
+        None => {
+            let history = staging_history(repo_root)?;
+            let Some((digest, build_sha)) = pick_previous(&history, &first_digest) else {
+                bail!(
+                    "no previous staging digest found in deploy history; pass an explicit digest"
+                );
+            };
+            println!("picked previous release {digest} (build {build_sha}) from deploy history");
+            (digest.to_string(), build_sha.to_string())
         }
     };
 
     set_staging_values(
         worktree,
         &values_path,
-        second_digest,
+        &second_digest,
         &second_sha,
         legacy_image,
     )?;
@@ -333,7 +371,7 @@ fn drill_in_worktree(
         &["deploy/envs/staging/values.yaml"],
         &format!("chore: rollback drill deploy {second_sha}"),
     )?;
-    wait_for_digest(repo_root, namespace, deployment, second_digest)?;
+    wait_for_digest(repo_root, namespace, deployment, &second_digest)?;
     wait_for_argo_idle(repo_root, argo_app, &d2_revision)?;
 
     let started_at = Utc::now();
@@ -552,4 +590,150 @@ fn is_digest(value: &str) -> bool {
         && value[7..]
             .chars()
             .all(|character| character.is_ascii_hexdigit())
+}
+
+const STAGING_VALUES_PATH: &str = "deploy/envs/staging/values.yaml";
+const DIGEST_HISTORY_LIMIT: usize = 5;
+
+fn drill_digests() -> Result<()> {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .canonicalize()
+        .context("failed to resolve repository root")?;
+    let history = staging_history(&repo_root)?;
+    if history.is_empty() {
+        bail!("no staging digests found in deploy history");
+    }
+    println!("staging image digests on origin/deploy (newest first):");
+    for (index, (digest, build_sha, date)) in history.iter().take(DIGEST_HISTORY_LIMIT).enumerate()
+    {
+        println!("  {}. {digest}  build {build_sha}  {date}", index + 1);
+    }
+    println!("pick any digest other than the current staging digest:");
+    println!("  just drill-rollback <digest>       # add --legacy-image for pre-processor images");
+    println!("  just drill-rollback --previous    # auto-picks the newest distinct digest");
+    Ok(())
+}
+
+fn staging_history(repo_root: &Path) -> Result<Vec<(String, String, String)>> {
+    run_in(repo_root, "git", &["fetch", "origin", "deploy"])?;
+    let log = run_in(
+        repo_root,
+        "git",
+        &[
+            "log",
+            "origin/deploy",
+            "-30",
+            "--format=%H %cI",
+            "--",
+            STAGING_VALUES_PATH,
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&log.stdout).into_owned();
+    let mut history: Vec<(String, String, String)> = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(2, ' ');
+        let Some(commit) = parts.next() else {
+            continue;
+        };
+        let date = parts.next().unwrap_or_default().to_string();
+        let blob = run_in(
+            repo_root,
+            "git",
+            &["show", &format!("{commit}:{STAGING_VALUES_PATH}")],
+        )?;
+        let values = String::from_utf8_lossy(&blob.stdout).into_owned();
+        let Some((digest, build_sha)) = staging_release(&values) else {
+            continue;
+        };
+        if history.iter().any(|(seen, _, _)| seen == &digest) {
+            continue;
+        }
+        history.push((digest, build_sha, date));
+    }
+    Ok(history)
+}
+
+fn staging_release(values: &str) -> Option<(String, String)> {
+    let mut digest = None;
+    let mut build_sha = None;
+    let mut in_image_block = false;
+    for line in values.lines() {
+        if !line.starts_with(' ') {
+            in_image_block = line == "image:";
+            if let Some(rest) = line.strip_prefix("buildSha:")
+                && build_sha.is_none()
+            {
+                build_sha = Some(rest.trim().trim_matches('"').to_string());
+            }
+            continue;
+        }
+        if in_image_block
+            && let Some(rest) = line.trim_start().strip_prefix("digest:")
+            && digest.is_none()
+        {
+            digest = Some(rest.trim().trim_matches('"').to_string());
+        }
+    }
+    Some((digest?, build_sha?))
+}
+
+fn pick_previous<'a>(
+    history: &'a [(String, String, String)],
+    current: &str,
+) -> Option<(&'a str, &'a str)> {
+    history
+        .iter()
+        .find(|(digest, _, _)| digest != current)
+        .map(|(digest, build_sha, _)| (digest.as_str(), build_sha.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALUES: &str = "image:\n  repository: ghcr.io/iilish/grid-forge\n  tag: 1293407e2c38e76ba45067450b2ba9e452c52cfd\n  digest: sha256:6e5b305ea1f9e39156c39a4f69d08e7eb06f8d6bd92b58bfa8884109a6b625eb\nbuildSha: 1293407e2c38e76ba45067450b2ba9e452c52cfd\norgId: \"00000000-0000-0000-0000-000000000001\"\nlogFilter: \"info,gridforge=debug\"\nproof:\n  enabled: true\n  image:\n    repository: ghcr.io/iilish/grid-forge-proof\n    tag: 1293407e2c38e76ba45067450b2ba9e452c52cfd\n    digest: sha256:270dc7bd0e19c2ee26bfa54f4f01cb8ae0d6fa4f6a7e5a7095b45f421e66beef\n";
+
+    #[test]
+    fn staging_release_reads_top_level_image_and_build_sha() {
+        let (digest, build_sha) = staging_release(VALUES).expect("parse failed");
+        assert_eq!(
+            digest,
+            "sha256:6e5b305ea1f9e39156c39a4f69d08e7eb06f8d6bd92b58bfa8884109a6b625eb"
+        );
+        assert_eq!(build_sha, "1293407e2c38e76ba45067450b2ba9e452c52cfd");
+    }
+
+    #[test]
+    fn staging_release_rejects_incomplete_values() {
+        assert_eq!(staging_release("image:\n  digest: sha256:abc\n"), None);
+        assert_eq!(staging_release("buildSha: abc\n"), None);
+    }
+
+    #[test]
+    fn pick_previous_skips_current_digest() {
+        let history = vec![
+            (
+                "sha256:current".to_string(),
+                "sha-current".to_string(),
+                "2026-12-07".to_string(),
+            ),
+            (
+                "sha256:older".to_string(),
+                "sha-older".to_string(),
+                "2026-12-05".to_string(),
+            ),
+        ];
+        assert_eq!(
+            pick_previous(&history, "sha256:current"),
+            Some(("sha256:older", "sha-older"))
+        );
+        let single = vec![(
+            "sha256:current".to_string(),
+            "sha-current".to_string(),
+            "2026-12-07".to_string(),
+        )];
+        assert_eq!(pick_previous(&single, "sha256:current"), None);
+    }
 }
