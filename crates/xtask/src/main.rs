@@ -45,7 +45,9 @@ fn main() {
         }
         _ => {
             eprintln!("usage: cargo xtask check-layering");
-            eprintln!("       cargo xtask drill-rollback <sha256:digest> [--build-sha <sha>]");
+            eprintln!(
+                "       cargo xtask drill-rollback <sha256:digest> [--build-sha <sha>] [--legacy-image]"
+            );
             eprintln!("       cargo xtask prod-promote [--dry-run]");
             eprintln!("       cargo xtask prod-sync [--dry-run] [--timeout <seconds>]");
             std::process::exit(64);
@@ -142,6 +144,7 @@ fn scan_files(paths: &[&str], forbidden: &[&str], layer: &str) -> usize {
 fn drill_rollback(args: &[String]) -> Result<()> {
     let mut second_digest = None;
     let mut build_sha = None;
+    let mut legacy_image = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -149,6 +152,9 @@ fn drill_rollback(args: &[String]) -> Result<()> {
                 index += 1;
                 let value = args.get(index).context("--build-sha requires a value")?;
                 build_sha = Some(value.clone());
+            }
+            "--legacy-image" => {
+                legacy_image = true;
             }
             value if value.starts_with("sha256:") && second_digest.is_none() => {
                 second_digest = Some(value.to_string());
@@ -194,14 +200,18 @@ fn drill_rollback(args: &[String]) -> Result<()> {
         ],
     )?;
 
+    let target = StagingTarget {
+        namespace,
+        deployment,
+        argo_app,
+    };
     let result = drill_in_worktree(
         &repo_root,
         &worktree,
-        &namespace,
-        &deployment,
-        &argo_app,
+        &target,
         &second_digest,
         build_sha.as_deref(),
+        legacy_image,
     );
     match result {
         Ok(()) => {
@@ -227,15 +237,23 @@ fn drill_rollback(args: &[String]) -> Result<()> {
     }
 }
 
+struct StagingTarget {
+    namespace: String,
+    deployment: String,
+    argo_app: String,
+}
+
 fn drill_in_worktree(
     repo_root: &Path,
     worktree: &Path,
-    namespace: &str,
-    deployment: &str,
-    argo_app: &str,
+    target: &StagingTarget,
     second_digest: &str,
     build_sha: Option<&str>,
+    legacy_image: bool,
 ) -> Result<()> {
+    let namespace = target.namespace.as_str();
+    let deployment = target.deployment.as_str();
+    let argo_app = target.argo_app.as_str();
     let values_path = worktree.join("deploy/envs/staging/values.yaml");
     let original = fs::read(&values_path)
         .with_context(|| format!("failed to read {}", values_path.display()))?;
@@ -303,7 +321,13 @@ fn drill_in_worktree(
         }
     };
 
-    set_staging_values(worktree, &values_path, second_digest, &second_sha)?;
+    set_staging_values(
+        worktree,
+        &values_path,
+        second_digest,
+        &second_sha,
+        legacy_image,
+    )?;
     let d2_revision = commit_and_push(
         worktree,
         &["deploy/envs/staging/values.yaml"],
@@ -362,10 +386,14 @@ fn set_staging_values(
     values_path: &Path,
     digest: &str,
     build_sha: &str,
+    legacy_image: bool,
 ) -> Result<()> {
-    let expression = format!(
-        ".image.tag = \"{build_sha}\" | .image.digest = \"{digest}\" | .buildSha = \"{build_sha}\" | .migration.enabled = false | .processor.enabled = false"
+    let mut expression = format!(
+        ".image.tag = \"{build_sha}\" | .image.digest = \"{digest}\" | .buildSha = \"{build_sha}\" | .migration.enabled = false"
     );
+    if legacy_image {
+        expression.push_str(" | .processor.enabled = false");
+    }
     let path = values_path.to_string_lossy().to_string();
     run_in(worktree, "yq", &["-i", expression.as_str(), path.as_str()])?;
     Ok(())
@@ -399,7 +427,7 @@ fn wait_for_digest(
     deployment: &str,
     digest: &str,
 ) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(300);
+    let deadline = Instant::now() + Duration::from_secs(600);
     loop {
         let current = kubectl_value(
             repo_root,
