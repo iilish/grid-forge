@@ -125,6 +125,10 @@ phase-gate port="8090":
 drill-rollback digest *flags:
     cargo run -p gridforge-xtask --quiet -- drill-rollback {{digest}} {{flags}}
 
+# List recent staging image digests usable as drill-rollback targets
+drill-digests:
+    cargo run -p gridforge-xtask --quiet -- drill-digests
+
 # Create the prod promotion PR from the current green staging digest
 prod-promote *flags:
     cargo run -p gridforge-xtask --quiet -- prod-promote {{flags}}

@@ -301,6 +301,10 @@ Syncs `gridforge-prod` through Argo CD after the promotion PR is merged, waits f
 
 Runs the operator-side rollback drill. It switches staging to the second app digest, waits for Argo to sync and become healthy, restores the original digest, waits again, and commits `prove/evidence/rollback.json` to `deploy`. Pass `--build-sha <sha>` when the second image has no `org.opencontainers.image.revision` label. The drill needs git push access to `deploy`, `crane`, `yq`, and kubectl. Re-run `just phase-gate` afterwards to record `P0-R1`.
 
+#### `just drill-digests`
+
+Lists the most recent distinct staging image digests recorded on the `deploy` branch (newest first, with their build SHAs), so you can pick a `drill-rollback` target without browsing closed promotion PRs. Read-only on any branch: it only fetches `origin/deploy` and reads git history, never touching your working tree. Alternatively `just drill-rollback --previous` skips the picking and drills back to the newest distinct digest automatically.
+
 #### `just build`
 
 Builds every workspace member with `cargo build --workspace`. Runs build scripts, including Protobuf code generation for `gridforge-contracts`. Success: exit code 0 and `target/debug/` contains the generated code and binaries. It does not run tests.
