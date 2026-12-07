@@ -73,6 +73,14 @@ impl Db {
         device::upsert_device_state(&self.pool, org, state).await
     }
 
+    pub async fn device_states(
+        &self,
+        org: OrgScope,
+        limit: i64,
+    ) -> Result<Vec<device::DeviceStateRow>, StoreError> {
+        device::device_states(&self.pool, org, limit).await
+    }
+
     pub async fn recent_events(
         &self,
         org: OrgScope,

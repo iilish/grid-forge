@@ -10,7 +10,7 @@ pub mod views;
 pub mod worker;
 
 pub use error::{AppError, ValidationError};
-pub use gridforge_store::{Db, RecentEvent, StoreError};
+pub use gridforge_store::{Db, DeviceStateRow, RecentEvent, StoreError};
 pub use health::{ReadinessReport, readiness};
 pub use ingest::{EnvelopeExt, EventStamp, create_ingest_event, create_test_event};
 pub use metrics::{DropReason, IngestOutcome, Metrics, Route};
@@ -18,5 +18,5 @@ pub use port::{ChannelSink, EventPersister, EventSink, SinkError};
 pub use processor::{Backoff, run as run_processor};
 pub use state::{AppContext, HealthCtx, IngestCtx, QueryCtx};
 pub use telemetry::NewEventExt;
-pub use views::recent_events;
+pub use views::{device_states, format_age, recent_events};
 pub use worker::{PersistOutcome, RetryAction, retry_next};

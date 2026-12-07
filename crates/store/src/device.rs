@@ -1,7 +1,37 @@
+use chrono::{DateTime, Utc};
 use gridforge_domain::{DeviceState, OrgScope};
+use sqlx::FromRow;
 use sqlx::PgPool;
 
 use crate::error::StoreError;
+
+#[derive(Debug, Clone, FromRow)]
+pub struct DeviceStateRow {
+    pub device_id: String,
+    pub power: Option<f64>,
+    pub state_of_charge: Option<f64>,
+    pub voltage: Option<f64>,
+    pub boot_count: i64,
+    pub seq: i64,
+    pub last_seen_ts: DateTime<Utc>,
+}
+
+pub async fn device_states(
+    pool: &PgPool,
+    org: OrgScope,
+    limit: i64,
+) -> Result<Vec<DeviceStateRow>, StoreError> {
+    sqlx::query_as::<_, DeviceStateRow>(
+        "SELECT device_id, power, state_of_charge, voltage, boot_count, seq, last_seen_ts \
+         FROM device_state WHERE org_id = $1 \
+         ORDER BY last_seen_ts DESC, device_id ASC LIMIT $2",
+    )
+    .bind(org.get())
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(StoreError::Query)
+}
 
 pub async fn upsert_device_state(
     pool: &PgPool,
