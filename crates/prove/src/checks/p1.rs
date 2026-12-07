@@ -26,12 +26,12 @@ pub(super) fn register(checks: &mut Vec<Check>) {
         "P1-A2",
         p1_invalid_envelope_rejected_without_producing
     ));
-    checks.push(check!("P1-A3", p1_broker_down_returns_503));
     checks.push(check!("P1-A4", p1_dashboard_shows_last_seen_age));
     checks.push(check!("P1-A5", p1_one_device_always_uses_one_partition));
     checks.push(check!("P1-S1", p1_stalled_consumer_leaves_stale_values));
     checks.push(check!("P1-S2", p1_wrong_partition_key_reorders_a_device));
     checks.push(check!("P1-S3", p1_ingest_waits_for_broker_ack));
+    checks.push(check!("P1-A3", p1_broker_down_returns_503));
     checks.push(check!(
         "P1-R1",
         p1_rollback_with_migration_keeps_phase0_green
@@ -60,11 +60,130 @@ fn p1_twenty_devices_update_within_5s(ctx: &Ctx) -> Result<CheckOutcome, CheckEr
     }
 }
 
-fn p1_invalid_envelope_rejected_without_producing(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
-    Ok(CheckOutcome::Pending(
-        "needs the ingest outcome counters and a topic-inspection helper (later Phase 1 PR)"
-            .to_string(),
-    ))
+fn p1_invalid_envelope_rejected_without_producing(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
+    let stamp = Utc::now().timestamp_subsec_nanos();
+    let schema_device = format!("prove-reject-{stamp}-a");
+    let charset_device = format!("prove-reject-{stamp}-b");
+    let control_device = format!("prove-reject-ctrl-{stamp}");
+
+    let baseline = rejected_counter(ctx)?;
+
+    let mut schema_envelope = envelope_for(&schema_device);
+    schema_envelope.schema_ver = 2;
+    let schema_response = post_envelope(ctx, &schema_envelope)?;
+    if schema_response.status != 422 || !schema_response.body.contains("invalid-envelope") {
+        return Err(CheckError::new(format!(
+            "schema_ver 2 must be rejected: got {} ({})",
+            schema_response.status,
+            schema_response.preview()
+        )));
+    }
+
+    let mut charset_envelope = envelope_for(&charset_device);
+    charset_envelope.device_id = "bad device!".to_string();
+    let charset_response = post_envelope(ctx, &charset_envelope)?;
+    if charset_response.status != 422 || !charset_response.body.contains("invalid-envelope") {
+        return Err(CheckError::new(format!(
+            "invalid device_id must be rejected: got {} ({})",
+            charset_response.status,
+            charset_response.preview()
+        )));
+    }
+
+    let after = rejected_counter(ctx)?;
+    if after != baseline + 2 {
+        return Err(CheckError::new(format!(
+            "rejected counter expected {baseline} + 2, got {after}"
+        )));
+    }
+
+    let control_envelope = envelope_for(&control_device);
+    let control_response = post_envelope(ctx, &control_envelope)?;
+    if control_response.status != 202 {
+        return Err(CheckError::new(format!(
+            "control event must be accepted, got {} ({})",
+            control_response.status,
+            control_response.preview()
+        )));
+    }
+
+    let deadline = Instant::now() + AGE_WINDOW;
+    loop {
+        let page = ctx.get_path("/")?;
+        if page.status == 200 {
+            let rejected_visible = page.body.contains(&format!(">{schema_device}<"))
+                || page.body.contains(&format!(">{charset_device}<"));
+            if rejected_visible {
+                return Err(CheckError::new(
+                    "a rejected envelope reached the dashboard events table".to_string(),
+                ));
+            }
+            if page.body.contains(&format!(">{control_device}<")) {
+                return Ok(CheckOutcome::Pass);
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(CheckError::new(format!(
+                "control event was not rendered within {AGE_WINDOW:?}: status {} ({})",
+                page.status,
+                page.preview()
+            )));
+        }
+        std::thread::sleep(FRAGMENT_POLL);
+    }
+}
+
+fn envelope_for(device: &str) -> gridforge_contracts::Envelope {
+    gridforge_contracts::Envelope {
+        schema_ver: 1,
+        org_id: SENTINEL_ORG.to_string(),
+        device_id: device.to_string(),
+        boot_count: 1,
+        seq: 1,
+        device_ts: Some(Timestamp {
+            seconds: Utc::now().timestamp(),
+            nanos: 0,
+        }),
+        payload: b"prove-reject".to_vec(),
+        payload_type: "text/plain".to_string(),
+    }
+}
+
+fn post_envelope(
+    ctx: &Ctx,
+    envelope: &gridforge_contracts::Envelope,
+) -> Result<HttpResponse, CheckError> {
+    ctx.post_bytes(
+        "/ingest",
+        &[
+            ("Content-Type", "application/x-protobuf"),
+            ("Accept", "application/json"),
+        ],
+        envelope.encode_to_vec(),
+    )
+}
+
+fn rejected_counter(ctx: &Ctx) -> Result<i64, CheckError> {
+    let metrics = ctx.get_path("/metrics")?;
+    if metrics.status != 200 {
+        return Err(CheckError::new(format!(
+            "metrics endpoint returned {}: {}",
+            metrics.status,
+            metrics.preview()
+        )));
+    }
+    let prefix = "ingest_requests_total{outcome=\"rejected\"} ";
+    metrics
+        .body
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix))
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .ok_or_else(|| {
+            CheckError::new(format!(
+                "rejected counter missing from metrics: {}",
+                metrics.preview()
+            ))
+        })
 }
 
 fn p1_broker_down_returns_503(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
@@ -162,7 +281,9 @@ fn p1_one_device_always_uses_one_partition(ctx: &Ctx) -> Result<CheckOutcome, Ch
 
 fn p1_stalled_consumer_leaves_stale_values(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
     Ok(CheckOutcome::Pending(
-        "needs the device table and a way to stall the processor (dashboard PR)".to_string(),
+        "needs the device_last_seen_age_seconds metric, a stale-device alert and a runbook \
+         (separate ops slice)"
+            .to_string(),
     ))
 }
 
