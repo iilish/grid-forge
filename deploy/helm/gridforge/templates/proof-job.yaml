@@ -35,12 +35,14 @@ spec:
           imagePullPolicy: {{ .Values.proof.image.pullPolicy }}
           command: ["/bin/sh", "-c"]
           args:
-            - exec gridforge-prove 0 "$GP_ENV" --only "$PROOF_ONLY"
+            - exec gridforge-prove 1 "$GP_ENV" --only "$PROOF_ONLY"
           env:
             - name: GP_ENV
               value: {{ .Values.proof.env | quote }}
             - name: BASE_URL
               value: {{ printf "http://%s:%v" (include "gridforge.fullname" .) .Values.service.port | quote }}
+            - name: GRIDFORGE_SIM_BIN
+              value: /usr/local/bin/gridforge-simulator
             - name: KUBE_NAMESPACE
               value: {{ .Release.Namespace | quote }}
             - name: PROD_NAMESPACE
