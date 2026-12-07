@@ -14,12 +14,12 @@ P0-S6	0	silent	/readyz reports ready while draining and no longer accepts new wo
 P0-R1	0	rollback	Deploy a second build, then roll back to the first image digest; the rollback completes and the time is recorded
 P1-A1	1	acceptance	20 simulated devices for 30 seconds produce 20 rows, each updated within 5 seconds of being sent
 P1-A2	1	acceptance	An invalid envelope returns a 4xx, increments a counter and produces no Kafka message
-P1-A3	1	acceptance	With the broker down, ingest returns 503 and never 200
 P1-A4	1	acceptance	The dashboard shows a last-seen age for every device
 P1-A5	1	acceptance	All messages from one device always go to the same partition
 P1-S1	1	silent	A stalled consumer leaves old values on the dashboard looking current
 P1-S2	1	silent	A wrong partition key reorders one device's messages
 P1-S3	1	silent	Ingest returns 200 before the broker has acknowledged
+P1-A3	1	acceptance	With the broker down, ingest returns 503 and never 200
 P1-R1	1	rollback	Roll back to the previous image digest with Phase 1's migration applied; the Phase 0 proofs still pass and the rollback time is recorded
 P2-A1	2	acceptance	After a rolling deploy and after killing the processor, the ingest pod and Postgres in turn (simulator running), the gap detector reports zero missing sequence numbers for every device
 P2-A2	2	acceptance	A restore drill rebuilds the database from backup and the history query result matches the pre-backup checksum

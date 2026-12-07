@@ -393,7 +393,7 @@ The `verify-existing` job checks the index signature and the per-platform SBOM a
 
 It builds the app and proof images for `linux/amd64` and `linux/arm64`, pushes them to GHCR by commit SHA, scans both platforms with Trivy, generates per-platform SBOMs, signs keyless with Cosign, and attests the SBOM and vulnerability results. The Trivy gate fails on fixable HIGH or CRITICAL findings; unfixed base-image findings are recorded but do not block. The proof image keeps a time-bound `deploy/proof/.trivyignore.yaml` exception for its stable kubectl binary. On `main` only, it mirrors the chart and complete staging values to the `deploy` branch, then writes the app and proof tags and manifest digests there. It never rebuilds an image for promotion.
 
-The proof image contains `gridforge-prove`, `prove/registry.tsv` and the environment files. The staging app release runs it as a PostSync Job and posts the `prove/staging` commit status. The separate phase-gate Application runs `P0-A4`, `P0-A5`, `P0-A6` and `P0-R1` after prod promotion and posts `prove/phase-gate`.
+The proof image contains `gridforge-prove`, `gridforge-simulator`, `prove/registry.tsv` and the environment files. The staging app release runs it as a PostSync Job (phase 0 and 1 checks) and posts the `prove/staging` commit status. The separate phase-gate Application runs `P0-A4`, `P0-A5`, `P0-A6` and `P0-R1` after prod promotion and posts `prove/phase-gate`.
 
 #### Staging values sync
 
