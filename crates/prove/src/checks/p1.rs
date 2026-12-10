@@ -20,7 +20,7 @@ const ORDERING_FINAL_POWER: i64 = 100 + (ORDERING_COUNT - 1);
 const ORDERING_TIMEOUT: Duration = Duration::from_secs(60);
 const ORDERING_POLL: Duration = Duration::from_millis(500);
 const SENTINEL_ORG: &str = "00000000-0000-0000-0000-000000000001";
-const BROKER_STOP_TIMEOUT: Duration = Duration::from_secs(30);
+const BROKER_STOP_TIMEOUT: Duration = Duration::from_secs(60);
 const BROKER_STOP_POLL: Duration = Duration::from_millis(500);
 const STALE_DEVICE_AGE: i64 = 240;
 
@@ -668,18 +668,7 @@ impl BrokerGuard {
                     ],
                 )?;
                 let pod = format!("{name}-0");
-                let _ = Command::new("kubectl")
-                    .args([
-                        "-n",
-                        namespace,
-                        "delete",
-                        "pod",
-                        &pod,
-                        "--grace-period=0",
-                        "--force",
-                    ])
-                    .output();
-                wait_for_pod_gone(namespace, &pod)?;
+                kill_pod(namespace, &pod)?;
             }
         }
         Ok(())
@@ -735,26 +724,44 @@ fn run_status(program: &str, args: &[&str]) -> Result<(), CheckError> {
     Ok(())
 }
 
-fn wait_for_pod_gone(namespace: &str, pod: &str) -> Result<(), CheckError> {
+fn kill_pod(namespace: &str, pod: &str) -> Result<(), CheckError> {
     let deadline = Instant::now() + BROKER_STOP_TIMEOUT;
+    let mut confirmed_gone = 0u8;
     loop {
+        let _ = Command::new("kubectl")
+            .args([
+                "-n",
+                namespace,
+                "delete",
+                "pod",
+                pod,
+                "--grace-period=0",
+                "--force",
+            ])
+            .output();
         let output = Command::new("kubectl")
             .args(["-n", namespace, "get", "pod", pod, "-o", "name"])
             .output()
             .map_err(|error| CheckError::new(format!("kubectl get pod {pod}: {error}")))?;
-        if !output.status.success() {
+        if output.status.success() {
+            confirmed_gone = 0;
+        } else {
             let stderr = String::from_utf8_lossy(&output.stderr);
             if stderr.contains("not found") || stderr.contains("NotFound") {
-                return Ok(());
+                confirmed_gone += 1;
+                if confirmed_gone >= 2 {
+                    return Ok(());
+                }
+            } else {
+                return Err(CheckError::new(format!(
+                    "kubectl get pod {pod} failed: {}",
+                    stderr.trim()
+                )));
             }
-            return Err(CheckError::new(format!(
-                "kubectl get pod {pod} failed: {}",
-                stderr.trim()
-            )));
         }
         if Instant::now() >= deadline {
             return Err(CheckError::new(format!(
-                "timed out waiting for pod {pod} to terminate after scaling {namespace} to zero"
+                "timed out killing pod {pod} after scaling {namespace} to zero; the StatefulSet may keep recreating it"
             )));
         }
         std::thread::sleep(BROKER_STOP_POLL);
