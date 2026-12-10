@@ -1,8 +1,8 @@
 image:
   repository: ghcr.io/iilish/grid-forge
-  tag: a1c994ee2c81d5feb4e199e36e0e8be2ea274622
-  digest: "sha256:d63e9170dac8256a679ded40c28d0fc2dbee1d75b7402c53cb406254e173bf1e"
-buildSha: a1c994ee2c81d5feb4e199e36e0e8be2ea274622
+  tag: 220293c38eaf50affde1dee6910b8e1ddf81f972
+  digest: "sha256:061535a7be3f83db5c1f0ed0e167e49c758c6c50ae8c39184c3bd5f2f6b7d41a"
+buildSha: 220293c38eaf50affde1dee6910b8e1ddf81f972
 orgId: "00000000-0000-0000-0000-000000000001"
 database:
   existingSecret: gridforge-db
@@ -19,9 +19,9 @@ proof:
   enabled: true
   env: staging
   checkName: prove/staging
-  only: "P0-A1,P0-A2,P0-A3,P0-S1,P0-S2,P0-S3,P0-S4,P0-S5,P0-S6,P1-A1,P1-A2,P1-A3,P1-A4,P1-A5,P1-S2,P1-S3"
+  only: "P0-A1,P0-A2,P0-A3,P0-S1,P0-S2,P0-S3,P0-S4,P0-S5,P0-S6,P1-A1,P1-A2,P1-A3,P1-A4,P1-A5,P1-S1,P1-S2,P1-S3"
   activeDeadlineSeconds: 900
   image:
     repository: ghcr.io/iilish/grid-forge-proof
-    tag: a1c994ee2c81d5feb4e199e36e0e8be2ea274622
-    digest: "sha256:a81d140df58a2279e2780db71e2b3c6ab8f5946bff9d6c930b9f43fe790983b2"
+    tag: 220293c38eaf50affde1dee6910b8e1ddf81f972
+    digest: "sha256:f64758f66d048dac343ddd9f2064ebae70bc421f90817f760f8419bde9dd293e"
