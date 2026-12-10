@@ -63,3 +63,21 @@ pub async fn upsert_device_state(
     .map_err(StoreError::Query)?;
     Ok(())
 }
+
+pub async fn device_staleness(
+    pool: &PgPool,
+    org: OrgScope,
+    stale_after_seconds: i64,
+) -> Result<(Option<f64>, i64), StoreError> {
+    let (age, stale) = sqlx::query_as::<_, (Option<f64>, i64)>(
+        "SELECT extract(epoch FROM now() - min(last_seen_ts))::double precision, \
+         count(*) FILTER (WHERE now() - last_seen_ts > make_interval(secs => $2)) \
+         FROM device_state WHERE org_id = $1",
+    )
+    .bind(org.get())
+    .bind(stale_after_seconds)
+    .fetch_one(pool)
+    .await
+    .map_err(StoreError::Query)?;
+    Ok((age, stale))
+}

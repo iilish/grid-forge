@@ -136,7 +136,7 @@ async fn worker_retries_three_times_then_counts_failure() {
     let worker = tokio::spawn(worker::run(receiver, db.clone(), metrics.clone(), org));
     worker.await.expect("worker exits");
 
-    let rendered = metrics.render();
+    let rendered = metrics.render(None);
     assert!(rendered.contains("events_write_failures_total 3"));
     assert!(rendered.contains("events_dropped_total{reason=\"db_error\"} 1"));
     assert!(rendered.contains("events_persisted_total 0"));
@@ -167,7 +167,7 @@ async fn worker_drains_five_events_before_exit() {
     let worker = tokio::spawn(worker::run(receiver, db.clone(), metrics.clone(), org));
     worker.await.expect("worker drains");
 
-    let rendered = metrics.render();
+    let rendered = metrics.render(None);
     assert!(rendered.contains("events_persisted_total 5"));
     assert!(rendered.contains("events_dropped_total{reason=\"channel_full\"} 0"));
     assert!(rendered.contains("events_dropped_total{reason=\"channel_closed\"} 0"));

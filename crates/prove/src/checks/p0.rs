@@ -763,7 +763,11 @@ fn p0_rollback_to_previous_digest_is_recorded(ctx: &Ctx) -> Result<CheckOutcome,
     Ok(CheckOutcome::Pass)
 }
 
-fn github_get(ctx: &Ctx, url: &str, token: Option<&str>) -> Result<HttpResponse, CheckError> {
+pub(super) fn github_get(
+    ctx: &Ctx,
+    url: &str,
+    token: Option<&str>,
+) -> Result<HttpResponse, CheckError> {
     let authorization = token.map(|token| format!("Bearer {token}"));
     let mut headers = vec![
         ("Accept", "application/vnd.github+json"),
@@ -776,7 +780,7 @@ fn github_get(ctx: &Ctx, url: &str, token: Option<&str>) -> Result<HttpResponse,
     ctx.get_url(url, &headers)
 }
 
-fn github_json(ctx: &Ctx, url: &str) -> Result<Value, CheckError> {
+pub(super) fn github_json(ctx: &Ctx, url: &str) -> Result<Value, CheckError> {
     let response = github_get(ctx, url, github_token(ctx))?;
     if response.status != 200 {
         return Err(CheckError::new(format!(
@@ -789,7 +793,7 @@ fn github_json(ctx: &Ctx, url: &str) -> Result<Value, CheckError> {
         .map_err(|error| CheckError::new(format!("GET {url} returned invalid JSON: {error}")))
 }
 
-fn github_raw(ctx: &Ctx, url: &str) -> Result<String, CheckError> {
+pub(super) fn github_raw(ctx: &Ctx, url: &str) -> Result<String, CheckError> {
     let response = github_get(ctx, url, github_token(ctx))?;
     if response.status != 200 {
         return Err(CheckError::new(format!(
@@ -801,11 +805,11 @@ fn github_raw(ctx: &Ctx, url: &str) -> Result<String, CheckError> {
     Ok(response.body)
 }
 
-fn github_token(ctx: &Ctx) -> Option<&str> {
+pub(super) fn github_token(ctx: &Ctx) -> Option<&str> {
     ctx.get("GH_TOKEN").filter(|value| !value.trim().is_empty())
 }
 
-fn github_repo(ctx: &Ctx) -> Result<&str, CheckError> {
+pub(super) fn github_repo(ctx: &Ctx) -> Result<&str, CheckError> {
     ctx.get("GH_REPO")
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| CheckError::new("GH_REPO is required for GitHub checks"))
@@ -817,7 +821,7 @@ fn github_api_url(ctx: &Ctx) -> &str {
         .unwrap_or("https://api.github.com")
 }
 
-fn parse_utc(value: &str, label: &str) -> Result<DateTime<Utc>, CheckError> {
+pub(super) fn parse_utc(value: &str, label: &str) -> Result<DateTime<Utc>, CheckError> {
     DateTime::parse_from_rfc3339(value)
         .map(|value| value.with_timezone(&Utc))
         .map_err(|error| CheckError::new(format!("{label} is not RFC3339: {error}")))
@@ -836,7 +840,7 @@ fn median(values: &mut [f64]) -> f64 {
     }
 }
 
-fn record_metric(ctx: &Ctx, name: &str, value: f64) -> Result<(), CheckError> {
+pub(super) fn record_metric(ctx: &Ctx, name: &str, value: f64) -> Result<(), CheckError> {
     let path = repo_root()
         .join("prove")
         .join("results")
@@ -915,7 +919,7 @@ fn digest_from_text(value: &str) -> Option<String> {
         .map(|digest| digest.as_str().to_string())
 }
 
-fn is_sha256(value: &str) -> bool {
+pub(super) fn is_sha256(value: &str) -> bool {
     value.len() == 71
         && SHA256_DIGEST
             .find(value)
@@ -927,24 +931,28 @@ fn expected_build_sha(ctx: &Ctx) -> Option<&str> {
         .filter(|value| !value.trim().is_empty())
 }
 
-fn kube_namespace(ctx: &Ctx) -> Option<&str> {
+pub(super) fn kube_namespace(ctx: &Ctx) -> Option<&str> {
     ctx.get("KUBE_NAMESPACE")
         .filter(|value| !value.trim().is_empty())
 }
 
-fn deployment_name(ctx: &Ctx) -> &str {
+pub(super) fn deployment_name(ctx: &Ctx) -> &str {
     ctx.get("PROVE_DEPLOYMENT")
         .filter(|value| !value.is_empty())
         .unwrap_or("gridforge")
 }
 
-fn deployment_annotation(ctx: &Ctx, deployment: &str, key: &str) -> Result<String, CheckError> {
+pub(super) fn deployment_annotation(
+    ctx: &Ctx,
+    deployment: &str,
+    key: &str,
+) -> Result<String, CheckError> {
     let namespace = kube_namespace(ctx)
         .ok_or_else(|| CheckError::new("KUBE_NAMESPACE is required for cluster checks"))?;
     deployment_annotation_in(namespace, deployment, key)
 }
 
-fn deployment_annotation_in(
+pub(super) fn deployment_annotation_in(
     namespace: &str,
     deployment: &str,
     key: &str,

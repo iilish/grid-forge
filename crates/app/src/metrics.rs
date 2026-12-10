@@ -171,7 +171,7 @@ impl Metrics {
         }
     }
 
-    pub fn render(&self) -> String {
+    pub fn render(&self, staleness: Option<(f64, i64)>) -> String {
         let mut out = String::new();
 
         counter(
@@ -269,6 +269,22 @@ impl Metrics {
             "processor_db_stalled {}",
             u8::from(self.processor_stalled.load(Ordering::Relaxed))
         );
+
+        if let Some((age, stale)) = staleness {
+            let _ = writeln!(
+                out,
+                "# HELP device_last_seen_age_seconds Age in seconds of the least recently seen device (device clock)."
+            );
+            let _ = writeln!(out, "# TYPE device_last_seen_age_seconds gauge");
+            let _ = writeln!(out, "device_last_seen_age_seconds {age}");
+
+            let _ = writeln!(
+                out,
+                "# HELP devices_stale Devices whose last-seen age exceeds the stale threshold."
+            );
+            let _ = writeln!(out, "# TYPE devices_stale gauge");
+            let _ = writeln!(out, "devices_stale {stale}");
+        }
 
         let _ = writeln!(
             out,
@@ -379,7 +395,7 @@ mod tests {
         metrics.processor_db_stalled(true);
         metrics.observe_http("GET", "/", "2xx", Duration::from_millis(20));
 
-        let rendered = metrics.render();
+        let rendered = metrics.render(None);
 
         assert!(rendered.contains("events_received_total{route=\"test\"} 1"));
         assert!(rendered.contains("events_received_total{route=\"ingest\"} 1"));

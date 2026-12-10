@@ -32,7 +32,7 @@ const BODY_LIMIT: usize = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const DASHBOARD_TIMEOUT: Duration = Duration::from_secs(2);
 const DEVICE_LIMIT: i64 = 50;
-const STALE_AFTER_SECONDS: i64 = 180;
+use gridforge_domain::STALE_AFTER_SECONDS;
 const HTMX_JS: &str = include_str!("htmx.min.js");
 
 pub fn router(ctx: AppContext) -> Router {
@@ -218,15 +218,18 @@ async fn events_test(State(ctx): State<AppContext>, headers: HeaderMap) -> Respo
                 Redirect::to("/").into_response()
             }
         }
-        Err(error) => problem(
-            app_error_status(&error),
-            error.slug(),
-            error.title(),
-            &error.detail(),
-            "/events/test",
-            &headers,
-            error.retry_after(),
-        ),
+        Err(error) => {
+            error!(error = %error, "test event failed");
+            problem(
+                app_error_status(&error),
+                error.slug(),
+                error.title(),
+                &error.detail(),
+                "/events/test",
+                &headers,
+                error.retry_after(),
+            )
+        }
     }
 }
 
@@ -267,15 +270,18 @@ async fn ingest(State(ctx): State<AppContext>, headers: HeaderMap, body: Bytes) 
 
     match create_ingest_event(&ctx.ingest, &envelope).await {
         Ok(id) => (StatusCode::ACCEPTED, Json(serde_json::json!({ "id": id }))).into_response(),
-        Err(error) => problem(
-            app_error_status(&error),
-            error.slug(),
-            error.title(),
-            &error.detail(),
-            "/ingest",
-            &headers,
-            error.retry_after(),
-        ),
+        Err(error) => {
+            error!(error = %error, "ingest failed");
+            problem(
+                app_error_status(&error),
+                error.slug(),
+                error.title(),
+                &error.detail(),
+                "/ingest",
+                &headers,
+                error.retry_after(),
+            )
+        }
     }
 }
 
@@ -309,9 +315,28 @@ async fn readyz(State(ctx): State<AppContext>) -> Response {
 }
 
 async fn metrics_handler(State(ctx): State<AppContext>) -> impl IntoResponse {
+    let staleness = match tokio::time::timeout(
+        DASHBOARD_TIMEOUT,
+        ctx.health
+            .db
+            .device_staleness(ctx.query.org, STALE_AFTER_SECONDS),
+    )
+    .await
+    {
+        Ok(Ok((Some(age), stale))) => Some((age, stale)),
+        Ok(Ok((None, _))) => None,
+        Ok(Err(error)) => {
+            error!(error = %error, "device staleness query failed");
+            None
+        }
+        Err(_) => {
+            error!("device staleness query timed out");
+            None
+        }
+    };
     (
         [(CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
-        ctx.ingest.metrics.render(),
+        ctx.ingest.metrics.render(staleness),
     )
 }
 

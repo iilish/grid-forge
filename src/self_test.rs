@@ -51,7 +51,7 @@ async fn channel_full() -> Result<()> {
         "second send returned {error:?}, expected sink full"
     );
 
-    let rendered = ctx.ingest.metrics.render();
+    let rendered = ctx.ingest.metrics.render(None);
     ensure!(
         rendered.contains("events_dropped_total{reason=\"channel_full\"} 1"),
         "channel_full drop was not counted:\n{rendered}"
@@ -83,7 +83,7 @@ async fn db_retry() -> Result<()> {
 
     worker::run(receiver, db, metrics.clone(), org).await;
 
-    let rendered = metrics.render();
+    let rendered = metrics.render(None);
     ensure!(
         rendered.contains("events_write_failures_total 3"),
         "write attempts were not counted:\n{rendered}"
@@ -148,9 +148,9 @@ async fn drain() -> Result<()> {
         persister.ids.lock().unwrap().len()
     );
     ensure!(
-        metrics.render().contains("events_persisted_total 5"),
+        metrics.render(None).contains("events_persisted_total 5"),
         "persisted counter does not show five events:\n{}",
-        metrics.render()
+        metrics.render(None)
     );
 
     Ok(())

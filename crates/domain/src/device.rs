@@ -1,5 +1,7 @@
 use chrono::{DateTime, Utc};
 
+pub const STALE_AFTER_SECONDS: i64 = 180;
+
 pub struct DeviceState {
     pub device_id: String,
     pub power: Option<f64>,
