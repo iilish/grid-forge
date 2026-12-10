@@ -142,6 +142,6 @@ mod tests {
         run(receiver, persister.clone(), metrics.clone(), org).await;
 
         assert_eq!(persister.ids.lock().unwrap().len(), 5);
-        assert!(metrics.render().contains("events_persisted_total 5"));
+        assert!(metrics.render(None).contains("events_persisted_total 5"));
     }
 }

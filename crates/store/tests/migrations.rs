@@ -117,3 +117,40 @@ async fn device_state_upsert_is_idempotent(pool: PgPool) {
         .expect("count device_state");
     assert_eq!(count, 1);
 }
+
+#[sqlx::test(migrator = "gridforge_store::migrations::MIGRATOR")]
+async fn device_staleness_decodes_age_and_count(pool: PgPool) {
+    use chrono::{Duration, Utc};
+    use gridforge_domain::{DeviceState, OrgScope, STALE_AFTER_SECONDS};
+    use uuid::Uuid;
+
+    let org = OrgScope::new(Uuid::now_v7());
+    let db = gridforge_store::Db::from_pool(pool.clone());
+
+    let empty = db
+        .device_staleness(org, STALE_AFTER_SECONDS)
+        .await
+        .expect("empty staleness");
+    assert_eq!(empty, (None, 0));
+
+    let state = DeviceState {
+        device_id: "stale-1".to_owned(),
+        power: None,
+        state_of_charge: None,
+        voltage: None,
+        boot_count: 1,
+        seq: 1,
+        last_seen_ts: Utc::now() - Duration::seconds(240),
+    };
+    db.upsert_device_state(org, &state)
+        .await
+        .expect("upsert stale device");
+
+    let (age, stale) = db
+        .device_staleness(org, STALE_AFTER_SECONDS)
+        .await
+        .expect("staleness");
+    let age = age.expect("age present after upsert");
+    assert!(age >= 240.0, "age {age} below the inserted 240 seconds");
+    assert_eq!(stale, 1);
+}

@@ -81,6 +81,14 @@ impl Db {
         device::device_states(&self.pool, org, limit).await
     }
 
+    pub async fn device_staleness(
+        &self,
+        org: OrgScope,
+        stale_after_seconds: i64,
+    ) -> Result<(Option<f64>, i64), StoreError> {
+        device::device_staleness(&self.pool, org, stale_after_seconds).await
+    }
+
     pub async fn recent_events(
         &self,
         org: OrgScope,

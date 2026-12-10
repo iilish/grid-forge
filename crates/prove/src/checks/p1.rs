@@ -1,9 +1,11 @@
 use std::process::Command;
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use prost::Message;
 use prost_types::Timestamp;
+use serde_json::Value;
 
 use super::check;
 use crate::model::{Check, CheckError, CheckOutcome, Ctx, HttpResponse};
@@ -20,6 +22,7 @@ const ORDERING_POLL: Duration = Duration::from_millis(500);
 const SENTINEL_ORG: &str = "00000000-0000-0000-0000-000000000001";
 const BROKER_STOP_TIMEOUT: Duration = Duration::from_secs(30);
 const BROKER_STOP_POLL: Duration = Duration::from_millis(500);
+const STALE_DEVICE_AGE: i64 = 240;
 
 pub(super) fn register(checks: &mut Vec<Check>) {
     checks.push(check!("P1-A1", p1_twenty_devices_update_within_5s));
@@ -280,12 +283,91 @@ fn p1_one_device_always_uses_one_partition(ctx: &Ctx) -> Result<CheckOutcome, Ch
     single_device_consumes_in_order(ctx)
 }
 
-fn p1_stalled_consumer_leaves_stale_values(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
-    Ok(CheckOutcome::Pending(
-        "needs the device_last_seen_age_seconds metric, a stale-device alert and a runbook \
-         (separate ops slice)"
-            .to_string(),
-    ))
+fn p1_stalled_consumer_leaves_stale_values(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
+    let device = format!("prove-stale-{}", Utc::now().timestamp_subsec_nanos());
+    let mut envelope = envelope_for(&device);
+    envelope.device_ts = Some(Timestamp {
+        seconds: Utc::now().timestamp() - STALE_DEVICE_AGE,
+        nanos: 0,
+    });
+
+    let response = post_envelope(ctx, &envelope)?;
+    if response.status != 202 {
+        return Err(CheckError(format!(
+            "expected 202 posting the stale probe, got {} {}",
+            response.status,
+            response.preview()
+        )));
+    }
+
+    let marker = " <span class=\"stale\">stale</span>";
+    let deadline = Instant::now() + AGE_WINDOW;
+    loop {
+        let fragment = ctx.get_path("/devices")?;
+        if fragment.status == 200 {
+            for line in fragment.body.lines() {
+                if line.contains(&format!(">{device}<")) {
+                    if !line.contains(marker) {
+                        return Err(CheckError(format!(
+                            "device row rendered without the stale marker: {}",
+                            line.trim()
+                        )));
+                    }
+                    let metrics = ctx.get_path("/metrics")?;
+                    if metrics.status != 200 {
+                        return Err(CheckError(format!(
+                            "expected 200 from /metrics, got {}",
+                            metrics.status
+                        )));
+                    }
+                    let age = metrics
+                        .body
+                        .lines()
+                        .find_map(|line| {
+                            line.strip_prefix("device_last_seen_age_seconds ")
+                                .and_then(|rest| rest.trim().parse::<f64>().ok())
+                        })
+                        .ok_or_else(|| {
+                            CheckError(
+                                "metrics endpoint is missing the device staleness gauges"
+                                    .to_string(),
+                            )
+                        })?;
+                    let stale = metrics
+                        .body
+                        .lines()
+                        .find_map(|line| {
+                            line.strip_prefix("devices_stale ")
+                                .and_then(|rest| rest.trim().parse::<i64>().ok())
+                        })
+                        .ok_or_else(|| {
+                            CheckError(
+                                "metrics endpoint is missing the device staleness gauges"
+                                    .to_string(),
+                            )
+                        })?;
+                    if age < STALE_DEVICE_AGE as f64 {
+                        return Err(CheckError(format!(
+                            "device_last_seen_age_seconds is {age}; expected at least \
+                             {STALE_DEVICE_AGE}"
+                        )));
+                    }
+                    if stale < 1 {
+                        return Err(CheckError(format!(
+                            "devices_stale is {stale}; expected at least 1"
+                        )));
+                    }
+                    return Ok(CheckOutcome::Pass);
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(CheckError(format!(
+                "device {device} did not appear in the fragment within the window"
+            )));
+        }
+        sleep(FRAGMENT_POLL);
+    }
 }
 
 fn p1_wrong_partition_key_reorders_a_device(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
@@ -347,11 +429,115 @@ fn p1_ingest_waits_for_broker_ack(ctx: &Ctx) -> Result<CheckOutcome, CheckError>
     Ok(CheckOutcome::Pass)
 }
 
-fn p1_rollback_with_migration_keeps_phase0_green(_ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
-    Ok(CheckOutcome::Pending(
-        "needs the rollback drill against the Phase 1 migration; operator-run (just drill-rollback)"
-            .to_string(),
-    ))
+fn p1_rollback_with_migration_keeps_phase0_green(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
+    if super::p0::kube_namespace(ctx).is_none() {
+        return Ok(CheckOutcome::Pending(
+            "needs the rollback drill across the Phase 1 migration; operator-run (just drill-rollback)"
+                .to_string(),
+        ));
+    }
+
+    let repository = super::p0::github_repo(ctx)?;
+    let url = format!(
+        "https://raw.githubusercontent.com/{repository}/deploy/prove/evidence/rollback.json"
+    );
+    let response = super::p0::github_get(ctx, &url, super::p0::github_token(ctx))?;
+    if response.status == 404 {
+        return Ok(CheckOutcome::Pending(
+            "no rollback evidence found on the deploy branch".to_string(),
+        ));
+    }
+    if response.status != 200 {
+        return Err(CheckError(format!(
+            "GET {url} returned {} ({})",
+            response.status,
+            response.preview()
+        )));
+    }
+
+    let evidence: Value = serde_json::from_str(&response.body)
+        .map_err(|error| CheckError(format!("rollback evidence is not JSON: {error}")))?;
+    let from_digest = evidence
+        .get("from_digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CheckError("rollback evidence has no from_digest".to_string()))?;
+    let to_digest = evidence
+        .get("to_digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CheckError("rollback evidence has no to_digest".to_string()))?;
+    if !super::p0::is_sha256(from_digest) || !super::p0::is_sha256(to_digest) {
+        return Err(CheckError(
+            "rollback evidence digests must be full sha256 digests".to_string(),
+        ));
+    }
+    if from_digest == to_digest {
+        return Err(CheckError(
+            "rollback evidence from_digest and to_digest are identical".to_string(),
+        ));
+    }
+
+    let deployment = super::p0::deployment_name(ctx);
+    let staging_digest =
+        super::p0::deployment_annotation(ctx, deployment, "gridforge.io/image-digest")?;
+    if to_digest != staging_digest {
+        return Ok(CheckOutcome::Pending(
+            "evidence predates the current staging digest; re-run the drill (just drill-rollback --previous)"
+                .to_string(),
+        ));
+    }
+
+    let started_at = evidence
+        .get("started_at")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CheckError("rollback evidence has no started_at".to_string()))?;
+    let finished_at = evidence
+        .get("finished_at")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CheckError("rollback evidence has no finished_at".to_string()))?;
+    let started_at = super::p0::parse_utc(started_at, "rollback started_at")?;
+    let finished_at = super::p0::parse_utc(finished_at, "rollback finished_at")?;
+    if finished_at < started_at {
+        return Err(CheckError(
+            "rollback evidence finished_at is before started_at".to_string(),
+        ));
+    }
+    let seconds = evidence
+        .get("seconds")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| CheckError("rollback evidence has no seconds".to_string()))?;
+    let elapsed = (finished_at - started_at).num_seconds();
+    if seconds < 0 || (seconds - elapsed).abs() > 2 {
+        return Err(CheckError(
+            "rollback evidence seconds disagree with the recorded timestamps".to_string(),
+        ));
+    }
+
+    let build_sha = super::p0::deployment_annotation(ctx, deployment, "gridforge.io/build-sha")?;
+    let statuses = super::p0::github_json(
+        ctx,
+        &format!("/repos/{repository}/commits/{build_sha}/statuses"),
+    )?;
+    let phase0_state = statuses
+        .as_array()
+        .and_then(|entries| {
+            entries.iter().find_map(|entry| {
+                let context = entry.get("context").and_then(Value::as_str)?;
+                if context == "prove/staging" {
+                    entry.get("state").and_then(Value::as_str)
+                } else {
+                    None
+                }
+            })
+        })
+        .unwrap_or("missing");
+    if phase0_state != "success" {
+        return Ok(CheckOutcome::Pending(format!(
+            "prove/staging is {phase0_state} on the current build; re-run just proof-rerun"
+        )));
+    }
+
+    super::p0::record_metric(ctx, "rollback_s", seconds as f64)?;
+    Ok(CheckOutcome::Pass)
 }
 
 fn post_ingest(ctx: &Ctx) -> Result<HttpResponse, CheckError> {

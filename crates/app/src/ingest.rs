@@ -290,7 +290,7 @@ mod tests {
             assert!(
                 ctx.ingest
                     .metrics
-                    .render()
+                    .render(None)
                     .contains("events_received_total{route=\"ingest\"} 1")
             );
         });
@@ -391,7 +391,7 @@ mod tests {
             assert!(
                 ctx.ingest
                     .metrics
-                    .render()
+                    .render(None)
                     .contains("events_received_total{route=\"test\"} 1")
             );
         });
