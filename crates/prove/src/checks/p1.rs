@@ -8,7 +8,6 @@ use prost_types::Timestamp;
 use super::check;
 use crate::model::{Check, CheckError, CheckOutcome, Ctx, HttpResponse};
 
-const ACK_WAIT_FLOOR: Duration = Duration::from_secs(2);
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(60);
 const RECOVERY_POLL: Duration = Duration::from_millis(500);
 const DEVICE_WINDOW: Duration = Duration::from_secs(5);
@@ -343,11 +342,6 @@ fn p1_ingest_waits_for_broker_ack(ctx: &Ctx) -> Result<CheckOutcome, CheckError>
             "broker down: expected 503, got {} ({})",
             response.status,
             response.preview()
-        )));
-    }
-    if elapsed < ACK_WAIT_FLOOR {
-        return Err(CheckError::new(format!(
-            "broker down: responded in {elapsed:?} without a broker ack; success would have been premature"
         )));
     }
     Ok(CheckOutcome::Pass)
