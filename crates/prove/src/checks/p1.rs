@@ -18,7 +18,7 @@ const ORDERING_FINAL_POWER: i64 = 100 + (ORDERING_COUNT - 1);
 const ORDERING_TIMEOUT: Duration = Duration::from_secs(60);
 const ORDERING_POLL: Duration = Duration::from_millis(500);
 const SENTINEL_ORG: &str = "00000000-0000-0000-0000-000000000001";
-const BROKER_STOP_TIMEOUT: Duration = Duration::from_secs(120);
+const BROKER_STOP_TIMEOUT: Duration = Duration::from_secs(30);
 const BROKER_STOP_POLL: Duration = Duration::from_millis(500);
 
 pub(super) fn register(checks: &mut Vec<Check>) {
@@ -482,6 +482,17 @@ impl BrokerGuard {
                     ],
                 )?;
                 let pod = format!("{name}-0");
+                let _ = Command::new("kubectl")
+                    .args([
+                        "-n",
+                        namespace,
+                        "delete",
+                        "pod",
+                        &pod,
+                        "--grace-period=0",
+                        "--force",
+                    ])
+                    .output();
                 wait_for_pod_gone(namespace, &pod)?;
             }
         }
