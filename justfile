@@ -207,6 +207,7 @@ test-db:
 # Run the proofs for gates 0..N against an environment: just prove 3 staging
 # Gates are delivery milestones; the runner calls them phases in its output.
 # Add --allow-pending while a gate is under development.
+# see prove/env/staging.env before running against a cluster environment
 prove phase env="local" *flags:
     cargo run -p gridforge-prove --quiet -- {{phase}} {{env}} {{flags}}
 

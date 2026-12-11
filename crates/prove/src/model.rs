@@ -67,7 +67,13 @@ impl Ctx {
         let mut env: HashMap<String, String> = std::env::vars().collect();
         env.insert("GP_ENV".to_string(), env_name.to_string());
         if env.get("BASE_URL").is_none_or(|value| value.is_empty()) {
-            env.insert("BASE_URL".to_string(), "http://localhost:8080".to_string());
+            if env_name == "local" {
+                env.insert("BASE_URL".to_string(), "http://localhost:8080".to_string());
+            } else {
+                return Err(format!(
+                    "set BASE_URL for env '{env_name}', e.g. BASE_URL=http://localhost:18080 after starting the port-forward"
+                ));
+            }
         }
         let base_url = env["BASE_URL"].clone();
 

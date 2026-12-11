@@ -430,7 +430,7 @@ fn p1_ingest_waits_for_broker_ack(ctx: &Ctx) -> Result<CheckOutcome, CheckError>
 }
 
 fn p1_rollback_with_migration_keeps_phase0_green(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
-    if super::p0::kube_namespace(ctx).is_none() {
+    if crate::target::kube_namespace(ctx).is_none() {
         return Ok(CheckOutcome::Pending(
             "needs the rollback drill across the Phase 1 migration; operator-run (just drill-rollback)"
                 .to_string(),
@@ -476,9 +476,9 @@ fn p1_rollback_with_migration_keeps_phase0_green(ctx: &Ctx) -> Result<CheckOutco
         ));
     }
 
-    let deployment = super::p0::deployment_name(ctx);
+    let deployment = crate::target::deployment_name(ctx);
     let staging_digest =
-        super::p0::deployment_annotation(ctx, deployment, "gridforge.io/image-digest")?;
+        crate::target::deployment_annotation(ctx, deployment, "gridforge.io/image-digest")?;
     if to_digest != staging_digest {
         return Ok(CheckOutcome::Pending(
             "evidence predates the current staging digest; re-run the drill (just drill-rollback --previous)"
@@ -512,10 +512,11 @@ fn p1_rollback_with_migration_keeps_phase0_green(ctx: &Ctx) -> Result<CheckOutco
         ));
     }
 
-    let build_sha = super::p0::deployment_annotation(ctx, deployment, "gridforge.io/build-sha")?;
+    let build_sha =
+        crate::target::deployment_annotation(ctx, deployment, "gridforge.io/build-sha")?;
     let statuses = super::p0::github_json(
         ctx,
-        &format!("/repos/{repository}/commits/{build_sha}/statuses"),
+        &statuses_url(super::p0::github_api_url(ctx), repository, &build_sha),
     )?;
     let phase0_state = statuses
         .as_array()
@@ -631,10 +632,12 @@ impl BrokerGuard {
                 restored: false,
             });
         }
-        if kube_namespace(ctx).is_some() {
+        if crate::target::kube_namespace(ctx).is_some() {
             return Ok(Self {
                 handle: BrokerHandle::StatefulSet {
-                    namespace: kube_namespace(ctx).unwrap_or("staging").to_string(),
+                    namespace: crate::target::kube_namespace(ctx)
+                        .unwrap_or("staging")
+                        .to_string(),
                     name: ctx
                         .get("PROVE_BROKER_STATEFULSET")
                         .filter(|v| !v.is_empty())
@@ -667,8 +670,7 @@ impl BrokerGuard {
                         "--replicas=0",
                     ],
                 )?;
-                let pod = format!("{name}-0");
-                kill_pod(namespace, &pod)?;
+                kill_pod(namespace, name)?;
             }
         }
         Ok(())
@@ -706,10 +708,6 @@ impl Drop for BrokerGuard {
     }
 }
 
-fn kube_namespace(ctx: &Ctx) -> Option<&str> {
-    ctx.get("KUBE_NAMESPACE").filter(|v| !v.is_empty())
-}
-
 fn run_status(program: &str, args: &[&str]) -> Result<(), CheckError> {
     let status = Command::new(program)
         .args(args)
@@ -724,27 +722,63 @@ fn run_status(program: &str, args: &[&str]) -> Result<(), CheckError> {
     Ok(())
 }
 
-fn kill_pod(namespace: &str, pod: &str) -> Result<(), CheckError> {
+fn kill_pod(namespace: &str, statefulset: &str) -> Result<(), CheckError> {
+    let pod = format!("{statefulset}-0");
     let deadline = Instant::now() + BROKER_STOP_TIMEOUT;
     let mut confirmed_gone = 0u8;
+    let mut last_scale_error = String::new();
+    let mut last_delete_error = String::new();
+    let mut pod_state = String::new();
     loop {
-        let _ = Command::new("kubectl")
+        if let Ok(output) = Command::new("kubectl")
+            .args([
+                "-n",
+                namespace,
+                "scale",
+                "statefulset",
+                statefulset,
+                "--replicas=0",
+            ])
+            .output()
+            && !output.status.success()
+        {
+            last_scale_error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        }
+        if let Ok(output) = Command::new("kubectl")
             .args([
                 "-n",
                 namespace,
                 "delete",
                 "pod",
-                pod,
+                &pod,
                 "--grace-period=0",
                 "--force",
             ])
-            .output();
+            .output()
+            && !output.status.success()
+        {
+            last_delete_error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        }
         let output = Command::new("kubectl")
-            .args(["-n", namespace, "get", "pod", pod, "-o", "name"])
+            .args(["-n", namespace, "get", "pod", &pod, "-o", "name"])
             .output()
             .map_err(|error| CheckError::new(format!("kubectl get pod {pod}: {error}")))?;
         if output.status.success() {
             confirmed_gone = 0;
+            if let Ok(state) = Command::new("kubectl")
+                .args([
+                    "-n",
+                    namespace,
+                    "get",
+                    "pod",
+                    &pod,
+                    "-o",
+                    "jsonpath={.status.phase} {.metadata.deletionTimestamp}",
+                ])
+                .output()
+            {
+                pod_state = String::from_utf8_lossy(&state.stdout).trim().to_string();
+            }
         } else {
             let stderr = String::from_utf8_lossy(&output.stderr);
             if stderr.contains("not found") || stderr.contains("NotFound") {
@@ -761,9 +795,27 @@ fn kill_pod(namespace: &str, pod: &str) -> Result<(), CheckError> {
         }
         if Instant::now() >= deadline {
             return Err(CheckError::new(format!(
-                "timed out killing pod {pod} after scaling {namespace} to zero; the StatefulSet may keep recreating it"
+                "timed out killing pod {pod} after scaling {namespace} to zero; state={pod_state:?} scale_error={last_scale_error:?} delete_error={last_delete_error:?}"
             )));
         }
         std::thread::sleep(BROKER_STOP_POLL);
+    }
+}
+
+fn statuses_url(api_url: &str, repository: &str, build_sha: &str) -> String {
+    format!("{api_url}/repos/{repository}/commits/{build_sha}/statuses")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn statuses_url_includes_the_api_base() {
+        let url = statuses_url("https://api.github.com", "iilish/grid-forge", "abc123");
+        assert_eq!(
+            url,
+            "https://api.github.com/repos/iilish/grid-forge/commits/abc123/statuses"
+        );
     }
 }

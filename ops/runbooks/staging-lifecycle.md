@@ -172,6 +172,25 @@ Commit statuses appear in GitHub as `prove/staging` on the build SHA.
 The proof Job is kept for 600 seconds after it finishes. If it is gone, run
 `just proof-rerun` to recreate it.
 
+
+## Prove from the laptop
+
+Prove staging only against the staging app pod, never against the local compose
+stack:
+
+```bash
+kubectl -n staging get pods -l app.kubernetes.io/component=app -o jsonpath='{.items[0].metadata.name}'
+kubectl -n staging port-forward pod/<app-pod> 18080:8080
+export BASE_URL=http://localhost:18080
+just prove 1 staging
+```
+
+Port 8080 is usually the local compose stack, so it is not a valid staging
+target. The runner prints a target banner (page build SHA vs cluster build SHA)
+and aborts when they differ; use `PROVE_SKIP_TARGET_CHECK=1` only during a
+rollover. Do not run laptop proofs while a release or PostSync proof is
+running.
+
 ## Re-run proofs
 
 ```bash

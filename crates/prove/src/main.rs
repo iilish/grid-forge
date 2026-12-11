@@ -6,6 +6,7 @@ use gridforge_prove::commit_status::{self, CommitStatusClient};
 use gridforge_prove::model::Ctx;
 use gridforge_prove::registry::{self, LintSummary};
 use gridforge_prove::runner;
+use gridforge_prove::target;
 
 fn main() {
     let options = match cli::parse(std::env::args().skip(1)) {
@@ -82,6 +83,11 @@ fn execute(mode: Mode) -> Result<i32, String> {
             }
 
             let ctx = Ctx::load(&repo_root, &env)?;
+            target::banner(&ctx);
+            if let Err(error) = target::preflight(&ctx) {
+                eprintln!("error: {error}");
+                return Ok(64);
+            }
             let mut commit_status_client = CommitStatusClient::from_ctx(&ctx)?;
             let results_dir = repo_root.join("prove").join("results");
             let result = runner::run(
