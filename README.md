@@ -6,6 +6,26 @@ GridForge is a Rust system for operating a fleet of batteries, inverters and met
 
 > **Status:** GridForge is under active development. This README describes the intended finished system; see tags and releases for current maturity.
 
+## What works today
+
+Done:
+- [x] Multi-arch builds, Trivy scan, SBOM, Cosign signing, digest promotion to staging and prod
+- [x] Postgres migrations (`events`, `device_state`), expand/contract policy
+- [x] `/healthz`, DB-aware `/readyz`, Prometheus `/metrics`
+- [x] Local Compose stack: app, processor, Redpanda, Postgres
+- [x] 12 database integration tests (migrations + persistence)
+- [x] CI gates: fmt, clippy, buf, OpenAPI, kubeconform, proof lint, layering scan
+- [x] Protobuf ingest → Kafka → processor → `events` + `device_state`
+- [x] HTMX dashboard: events, devices, staleness gauges
+- [x] In-cluster proof runs after every deploy, rollback drill, prod-promote tooling
+
+Planned:
+- [ ] Delivering commands to devices (transactional outbox + relay, audit trail)
+- [ ] Live-updating console views (server-sent events)
+- [ ] Controlled fleet-wide command rollouts (campaigns and waves)
+- [ ] Distributed tracing and SLO-based alerting (OpenTelemetry)
+- [ ] AWS deployment target (EKS, RDS, MSK)
+
 ## Quickstart
 
 ```bash
@@ -225,6 +245,11 @@ Operators do not need shell access to the cluster.
 
 Start with the Quickstart. The commands below are the stable developer interface. Commands are introduced by the milestone that needs them; once documented here, their names do not change without a deprecation note.
 
+The release pipeline (`.github/workflows/release.yml`) builds and signs both images for `linux/amd64` and `linux/arm64`, scans them with Trivy, generates SBOMs, and promotes to staging by digest without rebuilding. Values-only changes reach the `deploy` branch with `gh workflow run staging-sync.yml --ref main`; prod tuning is a normal PR plus `just argocd-sync gridforge-prod`. Details are in the folded reference below.
+
+<details>
+<summary>Full developer command reference</summary>
+
 #### `just up`
 
 Starts Postgres, applies migrations and starts GridForge. The Kafka-compatible broker is added with the telemetry milestone. Requires Docker. Creates a named data volume. It does not start the simulator. Success: `/healthz` and `/readyz` return 200 and the console loads. Inspect startup with `just logs`.
@@ -432,6 +457,8 @@ Prints every registered check from [`prove/registry.tsv`](prove/registry.tsv) wi
 #### `just prove-lint`
 
 Checks that the registry and check implementations agree: duplicate IDs, implementations that are not registered, and, when the local planning documents are present, IDs that appear in one place but not the other. Success: a `lint ok` line and exit code 0. Fix by adding the missing registry row, renaming or removing the stray implementation, or syncing the planning document.
+
+</details>
 
 ## Deployment model
 
