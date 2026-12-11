@@ -14,3 +14,13 @@ vulnerabilities:
       - usr/local/bin/kubectl
     statement: kubectl v1.37.3 embeds golang.org/x/text v0.40.0; fixed in v0.41.0, awaiting an official kubectl rebuild.
     expired_at: 2027-03-01
+  - id: CVE-2026-116591
+    paths:
+      - usr/local/bin/cosign
+    statement: cosign v3.1.6 is the latest release and embeds github.com/klauspost/compress v1.20.1; fixed in v1.20.2, awaiting an official cosign release.
+    expired_at: 2027-03-01
+  - id: CVE-2026-116591
+    paths:
+      - usr/local/bin/crane
+    statement: crane v0.22.1 is the latest release and embeds github.com/klauspost/compress v1.19.2; fixed in v1.20.2, awaiting an official crane release.
+    expired_at: 2027-03-01
