@@ -423,6 +423,8 @@ Proof gates are numbered delivery milestones, not public API versions. The runne
 
 A run writes `prove/results/<timestamp>-local-p0.tsv`. Success: exit code 0 with every selected check `PASS`. `PENDING` exits 2; only local development may pass `--allow-pending`. Deploy gates never allow it.
 
+To run a gate against a cluster environment (`just prove 1 staging`), set `BASE_URL` to a port-forward of the cluster app: see [`prove/env/staging.env`](prove/env/staging.env) and the *Prove from the laptop* section in [`ops/runbooks/staging-lifecycle.md`](ops/runbooks/staging-lifecycle.md). The runner refuses to run without `BASE_URL` and aborts when `BASE_URL` serves a different build than the cluster deployment.
+
 #### `just prove-list`
 
 Prints every registered check from [`prove/registry.tsv`](prove/registry.tsv) with its ID, gate, kind, function name and description. To add a proof, add a registry row and a `pN_<what_the_check_proves>` function in `crates/prove/src/checks/pN.rs`; see [`crates/prove/README.md`](crates/prove/README.md).

@@ -12,13 +12,13 @@ use serde_json::Value;
 
 use super::check;
 use crate::model::{Check, CheckError, CheckOutcome, Ctx, HttpResponse};
+use crate::target::{
+    deployment_annotation, deployment_annotation_in, deployment_name, kube_namespace, kubectl,
+    page_build_sha,
+};
 
 const DASHBOARD_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
-
-static DATA_BUILD_SHA: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"data-build-sha="([^"]*)""#).expect("data-build-sha pattern is valid")
-});
 
 static SHA256_DIGEST: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"sha256:[0-9a-f]{64}").expect("sha256 digest pattern is valid"));
@@ -815,7 +815,7 @@ pub(super) fn github_repo(ctx: &Ctx) -> Result<&str, CheckError> {
         .ok_or_else(|| CheckError::new("GH_REPO is required for GitHub checks"))
 }
 
-fn github_api_url(ctx: &Ctx) -> &str {
+pub(super) fn github_api_url(ctx: &Ctx) -> &str {
     ctx.get("GITHUB_API_URL")
         .filter(|value| !value.trim().is_empty())
         .unwrap_or("https://api.github.com")
@@ -931,47 +931,6 @@ fn expected_build_sha(ctx: &Ctx) -> Option<&str> {
         .filter(|value| !value.trim().is_empty())
 }
 
-pub(super) fn kube_namespace(ctx: &Ctx) -> Option<&str> {
-    ctx.get("KUBE_NAMESPACE")
-        .filter(|value| !value.trim().is_empty())
-}
-
-pub(super) fn deployment_name(ctx: &Ctx) -> &str {
-    ctx.get("PROVE_DEPLOYMENT")
-        .filter(|value| !value.is_empty())
-        .unwrap_or("gridforge")
-}
-
-pub(super) fn deployment_annotation(
-    ctx: &Ctx,
-    deployment: &str,
-    key: &str,
-) -> Result<String, CheckError> {
-    let namespace = kube_namespace(ctx)
-        .ok_or_else(|| CheckError::new("KUBE_NAMESPACE is required for cluster checks"))?;
-    deployment_annotation_in(namespace, deployment, key)
-}
-
-pub(super) fn deployment_annotation_in(
-    namespace: &str,
-    deployment: &str,
-    key: &str,
-) -> Result<String, CheckError> {
-    let path = format!(
-        "jsonpath={{.metadata.annotations.{}}}",
-        key.replace('.', "\\.")
-    );
-    kubectl(&[
-        "get",
-        "deployment",
-        deployment,
-        "-n",
-        namespace,
-        "-o",
-        &path,
-    ])
-}
-
 fn deployment_image(ctx: &Ctx, deployment: &str) -> Result<String, CheckError> {
     let namespace = kube_namespace(ctx)
         .ok_or_else(|| CheckError::new("KUBE_NAMESPACE is required for cluster checks"))?;
@@ -1007,21 +966,6 @@ fn app_pod(namespace: &str) -> Result<String, CheckError> {
         )));
     }
     Ok(pod)
-}
-
-fn kubectl(args: &[&str]) -> Result<String, CheckError> {
-    let output = Command::new("kubectl")
-        .args(args)
-        .output()
-        .map_err(|error| CheckError::new(format!("failed to run `kubectl`: {error}")))?;
-    if !output.status.success() {
-        return Err(CheckError::new(format!(
-            "`kubectl {}` failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 fn scale_statefulset(namespace: &str, name: &str, replicas: u32) -> Result<(), CheckError> {
@@ -1073,30 +1017,6 @@ impl Drop for StatefulSetScaleGuard {
             let _ = scale_statefulset(&self.namespace, &self.name, 1);
         }
     }
-}
-
-fn page_build_sha(ctx: &Ctx) -> Result<String, CheckError> {
-    let page = ctx.get_path("/")?;
-    if page.status != 200 {
-        return Err(CheckError::new(format!(
-            "GET / returned {} instead of 200 ({})",
-            page.status,
-            page.preview()
-        )));
-    }
-    let captures = DATA_BUILD_SHA
-        .captures(&page.body)
-        .ok_or_else(|| CheckError::new("dashboard page is missing the data-build-sha attribute"))?;
-    let sha = captures
-        .get(1)
-        .map(|value| value.as_str())
-        .unwrap_or_default();
-    if sha.is_empty() {
-        return Err(CheckError::new(
-            "dashboard page has an empty data-build-sha attribute",
-        ));
-    }
-    Ok(sha.to_string())
 }
 
 fn send_test_event_and_wait(ctx: &Ctx) -> Result<(), CheckError> {
