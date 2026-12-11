@@ -40,6 +40,8 @@ spec:
           env:
             - name: GP_ENV
               value: staging
+            - name: BASE_URL
+              value: http://gridforge-staging:8080
             - name: KUBE_NAMESPACE
               value: staging
             - name: PROD_NAMESPACE
