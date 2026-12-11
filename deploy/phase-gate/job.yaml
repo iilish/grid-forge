@@ -29,7 +29,7 @@ spec:
         fsGroup: 10001
       containers:
         - name: prove
-          image: ghcr.io/iilish/grid-forge-proof@sha256:d32f295a1dd20297e66ba84c8c7b5f0fe59099f23b0b1f993bf8f83a1d387b6c
+          image: ghcr.io/iilish/grid-forge-proof@sha256:a864794e9ebceb71b262d362084b09a4bca8754a343828b91f5da583adf7e445
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:

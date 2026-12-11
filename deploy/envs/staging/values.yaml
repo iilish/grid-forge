@@ -1,8 +1,8 @@
 image:
   repository: ghcr.io/iilish/grid-forge
-  tag: 7fb3ba108be57b4f17594a0150fba6b2b162dac2
-  digest: "sha256:45fa6748d08c05e3361d513977e12825ff5bb0a12e473501b8088846b9e5c509"
-buildSha: 7fb3ba108be57b4f17594a0150fba6b2b162dac2
+  tag: c36347772fc0fd4fb1edeac5409a74b36f20f33e
+  digest: "sha256:18ca40b21eee0d298ee93c0d1992a6a6d050d5823b015b87ca514b7873965ac5"
+buildSha: c36347772fc0fd4fb1edeac5409a74b36f20f33e
 orgId: "00000000-0000-0000-0000-000000000001"
 database:
   existingSecret: gridforge-db
@@ -23,5 +23,5 @@ proof:
   activeDeadlineSeconds: 900
   image:
     repository: ghcr.io/iilish/grid-forge-proof
-    tag: 7fb3ba108be57b4f17594a0150fba6b2b162dac2
-    digest: "sha256:d32f295a1dd20297e66ba84c8c7b5f0fe59099f23b0b1f993bf8f83a1d387b6c"
+    tag: c36347772fc0fd4fb1edeac5409a74b36f20f33e
+    digest: "sha256:a864794e9ebceb71b262d362084b09a4bca8754a343828b91f5da583adf7e445"
