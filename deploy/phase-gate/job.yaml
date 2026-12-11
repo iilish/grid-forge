@@ -29,7 +29,7 @@ spec:
         fsGroup: 10001
       containers:
         - name: prove
-          image: ghcr.io/iilish/grid-forge-proof@sha256:a864794e9ebceb71b262d362084b09a4bca8754a343828b91f5da583adf7e445
+          image: ghcr.io/iilish/grid-forge-proof@sha256:ad096f5be4d65d688c7824b0aee5ae5a047e350fbc2d392498b249de33589b54
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:
@@ -40,6 +40,8 @@ spec:
           env:
             - name: GP_ENV
               value: staging
+            - name: BASE_URL
+              value: http://gridforge-staging:8080
             - name: KUBE_NAMESPACE
               value: staging
             - name: PROD_NAMESPACE
