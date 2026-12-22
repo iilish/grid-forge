@@ -66,16 +66,14 @@ impl Ctx {
 
         let mut env: HashMap<String, String> = std::env::vars().collect();
         env.insert("GP_ENV".to_string(), env_name.to_string());
-        if env.get("BASE_URL").is_none_or(|value| value.is_empty()) {
-            if env_name == "local" {
-                env.insert("BASE_URL".to_string(), "http://localhost:8080".to_string());
-            } else {
-                return Err(format!(
-                    "set BASE_URL for env '{env_name}', e.g. BASE_URL=http://localhost:18080 after starting the port-forward"
-                ));
-            }
+        if env_name == "local" && env.get("BASE_URL").is_none_or(|value| value.is_empty()) {
+            env.insert("BASE_URL".to_string(), "http://localhost:8080".to_string());
         }
-        let base_url = env["BASE_URL"].clone();
+        let base_url = env
+            .get("BASE_URL")
+            .filter(|value| !value.is_empty())
+            .cloned()
+            .unwrap_or_default();
 
         Ok(Self {
             env_name: env_name.to_string(),
@@ -95,6 +93,16 @@ impl Ctx {
         }
     }
 
+    #[cfg(test)]
+    pub fn test_without_base_url() -> Self {
+        Self {
+            env_name: "staging".to_string(),
+            base_url: String::new(),
+            env: HashMap::new(),
+            agent: build_agent(),
+        }
+    }
+
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
@@ -107,8 +115,18 @@ impl Ctx {
         format!("{}{}", self.base_url.trim_end_matches('/'), path)
     }
 
+    fn scoped_url(&self, path: &str) -> Result<String, CheckError> {
+        if self.base_url.is_empty() {
+            return Err(CheckError::new(format!(
+                "BASE_URL is not set for env '{}'; set it or use a cluster-only check",
+                self.env_name
+            )));
+        }
+        Ok(self.url(path))
+    }
+
     pub fn get_path(&self, path: &str) -> Result<HttpResponse, CheckError> {
-        let url = self.url(path);
+        let url = self.scoped_url(path)?;
         self.get_url(&url, &[])
     }
 
@@ -133,7 +151,7 @@ impl Ctx {
         path: &str,
         headers: &[(&str, &str)],
     ) -> Result<HttpResponse, CheckError> {
-        let url = self.url(path);
+        let url = self.scoped_url(path)?;
         let mut request = self.agent.post(&url);
         for (name, value) in headers {
             request = request.header(*name, *value);
@@ -178,4 +196,19 @@ fn build_agent() -> ureq::Agent {
         .http_status_as_error(false)
         .build();
     ureq::Agent::new_with_config(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_checks_error_lazily_when_base_url_is_unset() {
+        let ctx = Ctx::test_without_base_url();
+        let error = ctx
+            .get_path("/")
+            .err()
+            .expect("get_path should fail without BASE_URL");
+        assert!(error.0.contains("BASE_URL is not set for env 'staging'"));
+    }
 }

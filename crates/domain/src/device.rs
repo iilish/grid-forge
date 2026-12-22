@@ -10,4 +10,5 @@ pub struct DeviceState {
     pub boot_count: i64,
     pub seq: i64,
     pub last_seen_ts: DateTime<Utc>,
+    pub last_sent_seq: i64,
 }

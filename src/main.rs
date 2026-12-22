@@ -27,12 +27,15 @@ async fn main() -> Result<()> {
         "serve" => serve().await,
         "migrate" => migrate().await,
         "processor" => processor().await,
+        "maintenance" => maintenance(args.next()).await,
         "self-test" => match self_test::run(args.next()).await {
             Ok(()) => Ok(()),
             Err(_) => std::process::exit(1),
         },
         other => {
-            eprintln!("usage: gridforge [serve|migrate|processor|self-test <name>]");
+            eprintln!(
+                "usage: gridforge [serve|migrate|processor|maintenance <partitions|gaps>|self-test <name>]"
+            );
             anyhow::bail!("unknown command: {other}");
         }
     }
@@ -55,6 +58,78 @@ async fn migrate() -> Result<()> {
 
     db.migrate().await.context("run migrations")?;
     info!("migrations complete");
+    db.close().await;
+    Ok(())
+}
+
+async fn maintenance(subcommand: Option<String>) -> Result<()> {
+    let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL must be set")?;
+    let db = Db::connect(&database_url)
+        .await
+        .context("connect to Postgres")?;
+
+    match subcommand.unwrap_or_default().as_str() {
+        "partitions" => {
+            let retention_months: i32 = std::env::var("GRIDFORGE_RETENTION_MONTHS")
+                .ok()
+                .map(|value| value.parse())
+                .transpose()
+                .context("GRIDFORGE_RETENTION_MONTHS must be an integer")?
+                .unwrap_or(12);
+            let future_partitions: u32 = std::env::var("GRIDFORGE_FUTURE_PARTITIONS")
+                .ok()
+                .map(|value| value.parse())
+                .transpose()
+                .context("GRIDFORGE_FUTURE_PARTITIONS must be an integer")?
+                .unwrap_or(3);
+            let legacy_grace_months: i32 = std::env::var("GRIDFORGE_LEGACY_GRACE_MONTHS")
+                .ok()
+                .map(|value| value.parse())
+                .transpose()
+                .context("GRIDFORGE_LEGACY_GRACE_MONTHS must be an integer")?
+                .unwrap_or(1);
+            let report = db
+                .maintain_partitions(
+                    chrono::Utc::now(),
+                    retention_months,
+                    future_partitions,
+                    legacy_grace_months,
+                )
+                .await
+                .context("maintain partitions")?;
+            for name in &report.created {
+                println!("created {name}");
+            }
+            for name in &report.dropped {
+                println!("dropped {name}");
+            }
+            for name in &report.purged {
+                println!("purged {name}");
+            }
+            println!(
+                "created={} dropped={} purged={} future_partitions={}",
+                report.created.len(),
+                report.dropped.len(),
+                report.purged.len(),
+                report.future_partitions
+            );
+        }
+        "gaps" => {
+            let config = Config::from_env()?;
+            let reports = db
+                .gap_report(OrgScope::from(config.org_id))
+                .await
+                .context("detect gaps")?;
+            for report in reports {
+                println!(
+                    "device={} boot={} missing={} tail={}",
+                    report.device_id, report.boot_count, report.missing, report.tail
+                );
+            }
+        }
+        other => anyhow::bail!("unknown maintenance command: {other} (use partitions or gaps)"),
+    }
+
     db.close().await;
     Ok(())
 }

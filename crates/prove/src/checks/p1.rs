@@ -137,7 +137,7 @@ fn p1_invalid_envelope_rejected_without_producing(ctx: &Ctx) -> Result<CheckOutc
     }
 }
 
-fn envelope_for(device: &str) -> gridforge_contracts::Envelope {
+pub(super) fn envelope_for(device: &str) -> gridforge_contracts::Envelope {
     gridforge_contracts::Envelope {
         schema_ver: 1,
         org_id: SENTINEL_ORG.to_string(),
@@ -150,10 +150,11 @@ fn envelope_for(device: &str) -> gridforge_contracts::Envelope {
         }),
         payload: b"prove-reject".to_vec(),
         payload_type: "text/plain".to_string(),
+        last_sent_seq: 0,
     }
 }
 
-fn post_envelope(
+pub(super) fn post_envelope(
     ctx: &Ctx,
     envelope: &gridforge_contracts::Envelope,
 ) -> Result<HttpResponse, CheckError> {
@@ -228,6 +229,7 @@ fn p1_dashboard_shows_last_seen_age(ctx: &Ctx) -> Result<CheckOutcome, CheckErro
         }),
         payload: b"prove-age".to_vec(),
         payload_type: "text/plain".to_string(),
+        last_sent_seq: 0,
     };
     let response = ctx.post_bytes(
         "/ingest",
@@ -429,7 +431,9 @@ fn p1_ingest_waits_for_broker_ack(ctx: &Ctx) -> Result<CheckOutcome, CheckError>
     Ok(CheckOutcome::Pass)
 }
 
-fn p1_rollback_with_migration_keeps_phase0_green(ctx: &Ctx) -> Result<CheckOutcome, CheckError> {
+pub(super) fn p1_rollback_with_migration_keeps_phase0_green(
+    ctx: &Ctx,
+) -> Result<CheckOutcome, CheckError> {
     if crate::target::kube_namespace(ctx).is_none() {
         return Ok(CheckOutcome::Pending(
             "needs the rollback drill across the Phase 1 migration; operator-run (just drill-rollback)"
@@ -554,6 +558,7 @@ fn post_ingest(ctx: &Ctx) -> Result<HttpResponse, CheckError> {
         }),
         payload: b"prove-broker-probe".to_vec(),
         payload_type: "application/octet-stream".to_string(),
+        last_sent_seq: 0,
     };
     let body = envelope.encode_to_vec();
     ctx.post_bytes(
@@ -566,7 +571,7 @@ fn post_ingest(ctx: &Ctx) -> Result<HttpResponse, CheckError> {
     )
 }
 
-fn run_simulator(ctx: &Ctx, extra_args: &[&str]) -> Result<(), CheckError> {
+pub(super) fn run_simulator(ctx: &Ctx, extra_args: &[&str]) -> Result<(), CheckError> {
     let url = ctx.base_url().to_string();
     let output = if let Some(bin) = ctx
         .get("GRIDFORGE_SIM_BIN")

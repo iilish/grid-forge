@@ -11,7 +11,6 @@ use crate::metrics::{DropReason, IngestOutcome, Route};
 use crate::port::SinkError;
 use crate::state::IngestCtx;
 
-const MAX_DEVICE_ID_CHARS: usize = 128;
 const MAX_PAYLOAD_BYTES: usize = 32 * 1024;
 
 pub async fn create_ingest_event(
@@ -52,6 +51,7 @@ impl EventStamp {
             }),
             payload: format!("test-{}", self.id).into_bytes(),
             payload_type: "text/plain".to_string(),
+            last_sent_seq: 0,
         }
     }
 
@@ -80,6 +80,7 @@ impl EnvelopeExt for Envelope {
             ingest_ts: stamp.now,
             payload: self.payload.clone(),
             payload_type: self.payload_type.clone(),
+            last_sent_seq: self.last_sent_seq,
         })
     }
 }
@@ -128,11 +129,7 @@ fn validate(org: Uuid, envelope: &Envelope) -> Result<(), ValidationError> {
         return Err(invalid("org_id must match the configured org"));
     }
 
-    let device_len = envelope.device_id.chars().count();
-    let device_chars_valid = envelope.device_id.chars().all(|character| {
-        character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | ':' | '-')
-    });
-    if device_len == 0 || device_len > MAX_DEVICE_ID_CHARS || !device_chars_valid {
+    if !gridforge_domain::valid_device_id(&envelope.device_id) {
         return Err(invalid(
             "device_id must be 1..128 characters of [A-Za-z0-9._:-]",
         ));
@@ -214,6 +211,7 @@ mod tests {
             }),
             payload: b"hello".to_vec(),
             payload_type: "text/plain".to_string(),
+            last_sent_seq: 0,
         }
     }
 
@@ -290,7 +288,7 @@ mod tests {
             assert!(
                 ctx.ingest
                     .metrics
-                    .render(None)
+                    .render(None, None)
                     .contains("events_received_total{route=\"ingest\"} 1")
             );
         });
@@ -391,7 +389,7 @@ mod tests {
             assert!(
                 ctx.ingest
                     .metrics
-                    .render(None)
+                    .render(None, None)
                     .contains("events_received_total{route=\"test\"} 1")
             );
         });

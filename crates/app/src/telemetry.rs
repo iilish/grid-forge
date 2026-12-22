@@ -18,6 +18,7 @@ impl NewEventExt for NewEvent {
             device_ts: Some(prost_timestamp(self.device_ts)),
             payload: self.payload.clone(),
             payload_type: self.payload_type.clone(),
+            last_sent_seq: self.last_sent_seq,
         };
         Message {
             envelope: Some(envelope),

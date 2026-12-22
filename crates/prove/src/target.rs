@@ -106,6 +106,9 @@ pub fn preflight(ctx: &Ctx) -> Result<(), String> {
     if kube_namespace(ctx).is_none() {
         return Ok(());
     }
+    if ctx.base_url().is_empty() {
+        return Ok(());
+    }
     if std::env::var("PROVE_SKIP_TARGET_CHECK").is_ok_and(|value| !value.is_empty()) {
         println!("target check skipped: PROVE_SKIP_TARGET_CHECK is set");
         return Ok(());
@@ -131,8 +134,13 @@ pub fn preflight(ctx: &Ctx) -> Result<(), String> {
 }
 
 pub fn banner(ctx: &Ctx) {
+    let base_url = if ctx.base_url().is_empty() {
+        "(unset)"
+    } else {
+        ctx.base_url()
+    };
     if ctx.env_name == "local" || kube_namespace(ctx).is_none() {
-        println!("target: env={} BASE_URL={}", ctx.env_name, ctx.base_url());
+        println!("target: env={} BASE_URL={}", ctx.env_name, base_url);
         return;
     }
     let namespace = kube_namespace(ctx).unwrap_or_default();
@@ -142,8 +150,7 @@ pub fn banner(ctx: &Ctx) {
         .unwrap_or_else(|error| format!("unavailable ({error})"));
     println!(
         "target: env={} BASE_URL={} namespace={namespace} deployment={deployment} page_build={page} cluster_build={cluster}",
-        ctx.env_name,
-        ctx.base_url()
+        ctx.env_name, base_url
     );
 }
 

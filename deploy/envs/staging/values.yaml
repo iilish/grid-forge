@@ -32,3 +32,10 @@ proof:
     repository: ghcr.io/iilish/grid-forge-proof
     tag: dev
     digest: ""
+
+maintenance:
+  enabled: true
+  schedule: "0 3 * * *"
+  retentionMonths: 12
+  futurePartitions: 3
+  legacyGraceMonths: 1

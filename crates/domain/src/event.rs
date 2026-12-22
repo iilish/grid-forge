@@ -12,6 +12,7 @@ pub struct NewEvent {
     pub ingest_ts: DateTime<Utc>,
     pub payload: Vec<u8>,
     pub payload_type: String,
+    pub last_sent_seq: i64,
 }
 
 impl NewEvent {
@@ -22,6 +23,14 @@ impl NewEvent {
 
 pub fn resolve_device_ts(device_ts: Option<DateTime<Utc>>, now: DateTime<Utc>) -> DateTime<Utc> {
     device_ts.unwrap_or(now)
+}
+
+pub fn valid_device_id(value: &str) -> bool {
+    let length = value.chars().count();
+    (1..=128).contains(&length)
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | ':' | '-')
+        })
 }
 
 #[cfg(test)]

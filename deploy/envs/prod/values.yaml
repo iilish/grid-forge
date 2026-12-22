@@ -24,3 +24,10 @@ proof:
     repository: ghcr.io/iilish/grid-forge-proof
     tag: c36347772fc0fd4fb1edeac5409a74b36f20f33e
     digest: "sha256:a864794e9ebceb71b262d362084b09a4bca8754a343828b91f5da583adf7e445"
+
+maintenance:
+  enabled: true
+  schedule: "0 3 * * *"
+  retentionMonths: 12
+  futurePartitions: 3
+  legacyGraceMonths: 1

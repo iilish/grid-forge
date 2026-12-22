@@ -1,9 +1,21 @@
-use gridforge_store::{DeviceStateRow, RecentEvent, StoreError};
+use gridforge_store::{DeviceHistoryRow, DeviceStateRow, RecentEvent, StoreError};
 
 use crate::state::QueryCtx;
 
 pub async fn recent_events(query: &QueryCtx, limit: i64) -> Result<Vec<RecentEvent>, StoreError> {
     query.db.recent_events(query.org, limit).await
+}
+
+pub async fn device_history(
+    query: &QueryCtx,
+    device_id: &str,
+    limit: i64,
+) -> Result<Vec<DeviceHistoryRow>, StoreError> {
+    query.db.device_history(query.org, device_id, limit).await
+}
+
+pub async fn device_exists(query: &QueryCtx, device_id: &str) -> Result<bool, StoreError> {
+    query.db.device_exists(query.org, device_id).await
 }
 
 pub async fn device_states(

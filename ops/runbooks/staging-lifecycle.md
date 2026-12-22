@@ -191,6 +191,10 @@ and aborts when they differ; use `PROVE_SKIP_TARGET_CHECK=1` only during a
 rollover. Do not run laptop proofs while a release or PostSync proof is
 running.
 
+Cluster-only Job runs (the phase-gate Job checks A4/A5/A6/R1) make no HTTP
+calls; they may omit `BASE_URL`. A check that needs HTTP fails with a clear
+message when `BASE_URL` is unset, so a missing value never goes unnoticed.
+
 ## Re-run proofs
 
 ```bash

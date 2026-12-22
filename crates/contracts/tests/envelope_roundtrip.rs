@@ -16,6 +16,7 @@ fn envelope_round_trips_timestamp_and_payload() {
         }),
         payload: br#"{"kw":1.5}"#.to_vec(),
         payload_type: "application/json".to_owned(),
+        last_sent_seq: 7,
     };
 
     let encoded = envelope.encode_to_vec();

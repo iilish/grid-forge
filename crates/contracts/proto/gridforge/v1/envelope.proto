@@ -14,6 +14,7 @@ message Envelope {
   google.protobuf.Timestamp device_ts = 6; // device clock, untrusted
   bytes payload = 7; // max 32 KiB
   string payload_type = 8; // MIME type, non-empty
+  int64 last_sent_seq = 9; // highest seq the device has sent; 0 = unknown
 }
 
 // Message v1: the telemetry.v1 topic value. Wraps the Envelope with the

@@ -60,6 +60,48 @@ paths:
         "503":
           $ref: "#/components/responses/Problem"
 
+  /devices/{device_id}:
+    get:
+      operationId: getDeviceHistory
+      tags: [console]
+      summary: Device history page
+      description: |
+        Returns the HTML history page for one device: the 100 most recent
+        events ordered by device time. Scoped to the configured organization.
+        Malformed device ids return 400 problem+json. A well-formed id with no
+        known device returns a 404 HTML not-found page; a device from another
+        organization is indistinguishable. A known device with no events in
+        the window renders an empty-history state with status 200.
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Device history HTML page
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            text/html:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: Unknown device HTML page
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            text/html:
+              schema:
+                type: string
+        "503":
+          $ref: "#/components/responses/Problem"
+
   /events/test:
     post:
       operationId: createTestEvent
