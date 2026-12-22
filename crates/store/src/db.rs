@@ -96,4 +96,56 @@ impl Db {
     ) -> Result<Vec<RecentEvent>, StoreError> {
         events::recent_events(&self.pool, org, limit).await
     }
+
+    pub async fn insert_events_batch(
+        &self,
+        org: OrgScope,
+        events: &[NewEvent],
+    ) -> Result<(), StoreError> {
+        events::insert_events_batch(&self.pool, org, events).await
+    }
+
+    pub async fn gap_report(
+        &self,
+        org: OrgScope,
+    ) -> Result<Vec<crate::gaps::GapReport>, StoreError> {
+        crate::gaps::gap_report(&self.pool, org).await
+    }
+
+    pub async fn maintain_partitions(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        retention_months: i32,
+        future_partitions: u32,
+        legacy_grace_months: i32,
+    ) -> Result<crate::partitions::PartitionReport, StoreError> {
+        crate::partitions::maintain_partitions(
+            &self.pool,
+            now,
+            retention_months,
+            future_partitions,
+            legacy_grace_months,
+        )
+        .await
+    }
+
+    pub async fn future_partition_count(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<i64, StoreError> {
+        crate::partitions::future_partition_count(&self.pool, now).await
+    }
+
+    pub async fn device_history(
+        &self,
+        org: OrgScope,
+        device_id: &str,
+        limit: i64,
+    ) -> Result<Vec<crate::history::DeviceHistoryRow>, StoreError> {
+        crate::history::device_history(&self.pool, org, device_id, limit).await
+    }
+
+    pub async fn device_exists(&self, org: OrgScope, device_id: &str) -> Result<bool, StoreError> {
+        crate::history::device_exists(&self.pool, org, device_id).await
+    }
 }

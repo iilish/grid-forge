@@ -40,15 +40,16 @@ pub async fn upsert_device_state(
 ) -> Result<(), StoreError> {
     sqlx::query(
         "INSERT INTO device_state \
-         (org_id, device_id, power, state_of_charge, voltage, boot_count, seq, last_seen_ts) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+         (org_id, device_id, power, state_of_charge, voltage, boot_count, seq, last_seen_ts, last_sent_seq) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
          ON CONFLICT (org_id, device_id) DO UPDATE SET \
          power = EXCLUDED.power, \
          state_of_charge = EXCLUDED.state_of_charge, \
          voltage = EXCLUDED.voltage, \
          boot_count = EXCLUDED.boot_count, \
          seq = EXCLUDED.seq, \
-         last_seen_ts = EXCLUDED.last_seen_ts",
+         last_seen_ts = EXCLUDED.last_seen_ts, \
+         last_sent_seq = GREATEST(COALESCE(device_state.last_sent_seq, 0), COALESCE(EXCLUDED.last_sent_seq, 0))",
     )
     .bind(org.get())
     .bind(&state.device_id)
@@ -58,6 +59,7 @@ pub async fn upsert_device_state(
     .bind(state.boot_count)
     .bind(state.seq)
     .bind(state.last_seen_ts)
+        .bind(state.last_sent_seq)
     .execute(pool)
     .await
     .map_err(StoreError::Query)?;

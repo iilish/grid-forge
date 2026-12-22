@@ -88,6 +88,7 @@ fn build_envelope(org_id: &str, device_id: &str, seq: i64, now: DateTime<Utc>) -
         )
         .into_bytes(),
         payload_type: "application/json".to_string(),
+        last_sent_seq: seq,
     }
 }
 

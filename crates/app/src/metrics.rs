@@ -171,7 +171,7 @@ impl Metrics {
         }
     }
 
-    pub fn render(&self, staleness: Option<(f64, i64)>) -> String {
+    pub fn render(&self, staleness: Option<(f64, i64)>, future_partitions: Option<i64>) -> String {
         let mut out = String::new();
 
         counter(
@@ -286,6 +286,15 @@ impl Metrics {
             let _ = writeln!(out, "devices_stale {stale}");
         }
 
+        if let Some(future) = future_partitions {
+            let _ = writeln!(
+                out,
+                "# HELP future_partitions_count Monthly partitions that exist ahead of the current month."
+            );
+            let _ = writeln!(out, "# TYPE future_partitions_count gauge");
+            let _ = writeln!(out, "future_partitions_count {future}");
+        }
+
         let _ = writeln!(
             out,
             "# HELP kafka_produce_latency_seconds Kafka produce latency."
@@ -395,7 +404,7 @@ mod tests {
         metrics.processor_db_stalled(true);
         metrics.observe_http("GET", "/", "2xx", Duration::from_millis(20));
 
-        let rendered = metrics.render(None);
+        let rendered = metrics.render(None, None);
 
         assert!(rendered.contains("events_received_total{route=\"test\"} 1"));
         assert!(rendered.contains("events_received_total{route=\"ingest\"} 1"));

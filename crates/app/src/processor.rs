@@ -206,6 +206,7 @@ fn device_state(event: &NewEvent) -> DeviceState {
         boot_count: event.boot_count,
         seq: event.seq,
         last_seen_ts: event.device_ts,
+        last_sent_seq: event.last_sent_seq,
     }
 }
 
@@ -327,6 +328,7 @@ mod tests {
             }),
             payload: b"{}".to_vec(),
             payload_type: "application/json".to_string(),
+            last_sent_seq: 0,
         }
     }
 

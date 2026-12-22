@@ -81,6 +81,7 @@ async fn device_state_upsert_is_idempotent(pool: PgPool) {
         boot_count: 3,
         seq: 42,
         last_seen_ts: Utc::now(),
+        last_sent_seq: 42,
     };
     let second = DeviceState {
         device_id: first.device_id.clone(),
@@ -90,6 +91,7 @@ async fn device_state_upsert_is_idempotent(pool: PgPool) {
         boot_count: 3,
         seq: 43,
         last_seen_ts: Utc::now(),
+        last_sent_seq: 40,
     };
 
     let db = gridforge_store::Db::from_pool(pool.clone());
@@ -100,16 +102,17 @@ async fn device_state_upsert_is_idempotent(pool: PgPool) {
         .await
         .expect("second upsert");
 
-    let row: Option<(Option<f64>, Option<f64>, Option<f64>, i64, i64)> = sqlx::query_as(
-        "select power, state_of_charge, voltage, boot_count, seq \
+    let row: Option<(Option<f64>, Option<f64>, Option<f64>, i64, i64, Option<i64>)> =
+        sqlx::query_as(
+            "select power, state_of_charge, voltage, boot_count, seq, last_sent_seq \
          from device_state where org_id = $1 and device_id = 'dev-1'",
-    )
-    .bind(org.get())
-    .fetch_optional(&pool)
-    .await
-    .expect("query device_state");
+        )
+        .bind(org.get())
+        .fetch_optional(&pool)
+        .await
+        .expect("query device_state");
 
-    assert_eq!(row, Some((Some(1400.0), None, None, 3, 43)));
+    assert_eq!(row, Some((Some(1400.0), None, None, 3, 43, Some(42))));
 
     let count: i64 = sqlx::query_scalar("select count(*) from device_state")
         .fetch_one(&pool)
@@ -141,6 +144,7 @@ async fn device_staleness_decodes_age_and_count(pool: PgPool) {
         boot_count: 1,
         seq: 1,
         last_seen_ts: Utc::now() - Duration::seconds(240),
+        last_sent_seq: 0,
     };
     db.upsert_device_state(org, &state)
         .await

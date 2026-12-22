@@ -1,0 +1,50 @@
+{{- if .Values.maintenance.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "gridforge.fullname" . }}-maintenance
+  labels:
+    {{- include "gridforge.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.maintenance.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            {{- include "gridforge.selectorLabels" . | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+          containers:
+            - name: maintenance
+              image: {{ include "gridforge.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              args: ["maintenance", "partitions"]
+              env:
+                {{- include "gridforge.databaseEnv" . | nindent 16 }}
+                - name: GRIDFORGE_RETENTION_MONTHS
+                  value: {{ .Values.maintenance.retentionMonths | quote }}
+                - name: GRIDFORGE_FUTURE_PARTITIONS
+                  value: {{ .Values.maintenance.futurePartitions | quote }}
+                - name: GRIDFORGE_LEGACY_GRACE_MONTHS
+                  value: {{ .Values.maintenance.legacyGraceMonths | quote }}
+                - name: RUST_LOG
+                  value: {{ .Values.logFilter | quote }}
+              resources:
+                {{- toYaml .Values.maintenance.resources | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+{{- end }}

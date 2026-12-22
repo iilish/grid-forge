@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::{Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::header::{ACCEPT, CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
@@ -20,8 +20,9 @@ use tracing::error;
 use chrono::Utc;
 
 use gridforge_app::{
-    AppContext, AppError, DeviceStateRow, Metrics, RecentEvent, create_ingest_event,
-    create_test_event, device_states, format_age, readiness, recent_events,
+    AppContext, AppError, DeviceHistoryRow, DeviceStateRow, Metrics, RecentEvent,
+    create_ingest_event, create_test_event, device_exists, device_history, device_states,
+    format_age, readiness, recent_events,
 };
 use gridforge_contracts::Envelope;
 use prost::Message;
@@ -32,6 +33,7 @@ const BODY_LIMIT: usize = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const DASHBOARD_TIMEOUT: Duration = Duration::from_secs(2);
 const DEVICE_LIMIT: i64 = 50;
+const HISTORY_LIMIT: i64 = 100;
 use gridforge_domain::STALE_AFTER_SECONDS;
 const HTMX_JS: &str = include_str!("htmx.min.js");
 
@@ -41,6 +43,7 @@ pub fn router(ctx: AppContext) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/devices", get(devices_fragment))
+        .route("/devices/{device_id}", get(device_page))
         .route("/htmx.js", get(htmx_js))
         .route("/events/test", post(events_test))
         .route("/ingest", post(ingest))
@@ -134,6 +137,7 @@ fn route_label(path: &str) -> &'static str {
         "/healthz" => "/healthz",
         "/readyz" => "/readyz",
         "/metrics" => "/metrics",
+        _ if path.starts_with("/devices/") => "/devices/{device_id}",
         _ => "other",
     }
 }
@@ -315,29 +319,160 @@ async fn readyz(State(ctx): State<AppContext>) -> Response {
 }
 
 async fn metrics_handler(State(ctx): State<AppContext>) -> impl IntoResponse {
-    let staleness = match tokio::time::timeout(
-        DASHBOARD_TIMEOUT,
-        ctx.health
+    let (staleness, future_partitions) = match tokio::time::timeout(DASHBOARD_TIMEOUT, async {
+        let staleness = ctx
+            .health
             .db
-            .device_staleness(ctx.query.org, STALE_AFTER_SECONDS),
-    )
+            .device_staleness(ctx.query.org, STALE_AFTER_SECONDS)
+            .await;
+        let future = ctx
+            .health
+            .db
+            .future_partition_count(chrono::Utc::now())
+            .await;
+        (staleness, future)
+    })
     .await
     {
-        Ok(Ok((Some(age), stale))) => Some((age, stale)),
-        Ok(Ok((None, _))) => None,
-        Ok(Err(error)) => {
-            error!(error = %error, "device staleness query failed");
-            None
+        Ok((staleness, future)) => {
+            let staleness = match staleness {
+                Ok((Some(age), stale)) => Some((age, stale)),
+                Ok((None, _)) => None,
+                Err(error) => {
+                    error!(error = %error, "device staleness query failed");
+                    None
+                }
+            };
+            let future_partitions = match future {
+                Ok(count) => Some(count),
+                Err(error) => {
+                    error!(error = %error, "future partitions query failed");
+                    None
+                }
+            };
+            (staleness, future_partitions)
         }
         Err(_) => {
-            error!("device staleness query timed out");
-            None
+            error!("metrics queries timed out");
+            (None, None)
         }
     };
     (
         [(CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
-        ctx.ingest.metrics.render(staleness),
+        ctx.ingest.metrics.render(staleness, future_partitions),
     )
+}
+
+async fn device_page(
+    State(ctx): State<AppContext>,
+    Path(device_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let instance = format!("/devices/{device_id}");
+    if !gridforge_domain::valid_device_id(&device_id) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid-device-id",
+            "Invalid device id",
+            "device_id must be 1..128 characters of [A-Za-z0-9._:-]",
+            &instance,
+            &headers,
+            None,
+        );
+    }
+
+    let outcome = tokio::time::timeout(DASHBOARD_TIMEOUT, async {
+        let exists = device_exists(&ctx.query, &device_id).await;
+        let history = device_history(&ctx.query, &device_id, HISTORY_LIMIT).await;
+        (exists, history)
+    })
+    .await;
+
+    let (exists, history) = match outcome {
+        Ok((Ok(exists), Ok(history))) => (exists, history),
+        Ok((Err(failure), _)) => {
+            error!(error = %failure, "device exists query failed");
+            return database_problem(&instance, &headers);
+        }
+        Ok((Ok(_), Err(failure))) => {
+            error!(error = %failure, "device history query failed");
+            return database_problem(&instance, &headers);
+        }
+        Err(_) => {
+            error!("device history query timed out");
+            return database_problem(&instance, &headers);
+        }
+    };
+
+    if !exists {
+        let body = render_device_not_found(&device_id);
+        return (
+            StatusCode::NOT_FOUND,
+            [(CONTENT_TYPE, "text/html; charset=utf-8")],
+            body,
+        )
+            .into_response();
+    }
+
+    let body = render_device_history(&device_id, &history);
+    ([(CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
+}
+
+fn database_problem(instance: &str, headers: &HeaderMap) -> Response {
+    problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "database-unavailable",
+        "Database unavailable",
+        "the device history could not be read",
+        instance,
+        headers,
+        Some(1),
+    )
+}
+
+fn render_device_not_found(device_id: &str) -> String {
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>GridForge</title></head>\n<body>\n<main>\n<h1>Device not found</h1>\n<p>No device named <code>{device}</code> is known for this organization.</p>\n<p><a href=\"/devices\">Back to devices</a></p>\n</main>\n</body>\n</html>\n",
+        device = html_escape(device_id),
+    )
+}
+
+fn render_device_history(device_id: &str, rows: &[DeviceHistoryRow]) -> String {
+    let mut html = String::new();
+    let _ = write!(
+        html,
+        "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>GridForge</title></head>\n<body>\n<main>\n<h1>Device <code>{device}</code></h1>\n<p><a href=\"/devices\">Back to devices</a></p>\n",
+        device = html_escape(device_id),
+    );
+
+    if rows.is_empty() {
+        html.push_str("<p class=\"muted\">No events in the last 24 hours.</p>\n");
+    } else {
+        html.push_str("<table>\n<thead><tr><th>id</th><th>seq</th><th>boot</th><th>device time</th><th>ingest time</th><th>payload</th></tr></thead>\n<tbody>\n");
+        for row in rows {
+            let id = row.id.to_string();
+            let short: String = id.chars().take(8).collect();
+            let preview: String = String::from_utf8_lossy(&row.payload)
+                .chars()
+                .take(80)
+                .collect();
+            let _ = writeln!(
+                html,
+                "<tr><td><code>{id}</code></td><td>{seq}</td><td>{boot}</td><td>{device_time}</td><td>{ingest_time}</td><td><code>{payload}</code> <span class=\"muted\">{payload_type}</span></td></tr>",
+                id = html_escape(&short),
+                seq = row.seq,
+                boot = row.boot_count,
+                device_time = html_escape(&row.device_ts.to_rfc3339()),
+                ingest_time = html_escape(&row.ingest_ts.to_rfc3339()),
+                payload = html_escape(&preview),
+                payload_type = html_escape(&row.payload_type),
+            );
+        }
+        html.push_str("</tbody>\n</table>\n");
+    }
+
+    html.push_str("</main>\n</body>\n</html>\n");
+    html
 }
 
 fn is_protobuf(headers: &HeaderMap) -> bool {
@@ -523,7 +658,7 @@ fn render_devices_fragment(devices: &[DeviceStateRow]) -> String {
         };
         let _ = writeln!(
             html,
-            "<tr><td>{device}</td><td>{power}</td><td>{soc}</td><td>{voltage}</td><td>{age}{stale}</td></tr>",
+            "<tr><td><a href=\"/devices/{device}\">{device}</a></td><td>{power}</td><td>{soc}</td><td>{voltage}</td><td>{age}{stale}</td></tr>",
             device = html_escape(&state.device_id),
             power = format_option_number(state.power),
             soc = format_option_number(state.state_of_charge),
@@ -693,6 +828,35 @@ mod tests {
         assert_eq!(problem["status"], 504);
     }
 
+    #[tokio::test]
+    async fn device_page_rejects_invalid_ids() {
+        let (ctx, _receiver) = test_state().await;
+        let response = router(ctx)
+            .oneshot(
+                Request::builder()
+                    .uri("/devices/bad%20id")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let problem = problem_body(response).await;
+        assert_eq!(problem["type"], "urn:gridforge:problem:invalid-device-id");
+    }
+
+    #[test]
+    fn device_pages_escape_and_link_back() {
+        let missing = render_device_not_found("<x>");
+        assert!(missing.contains("&lt;x&gt;"));
+        assert!(missing.contains("href=\"/devices\""));
+
+        let history = render_device_history("meter-1", &[]);
+        assert!(history.contains("meter-1"));
+        assert!(history.contains("No events in the last 24 hours"));
+    }
+
     async fn test_state() -> (AppContext, mpsc::Receiver<NewEvent>) {
         state_with_capacity(4).await
     }
@@ -726,6 +890,7 @@ mod tests {
             }),
             payload: b"hello".to_vec(),
             payload_type: "text/plain".to_string(),
+            last_sent_seq: 0,
         }
     }
 
