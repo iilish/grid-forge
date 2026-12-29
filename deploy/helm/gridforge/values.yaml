@@ -59,6 +59,14 @@ proof:
   activeDeadlineSeconds: 600
   resources: {}
 
+maintenance:
+  enabled: false
+  schedule: "0 3 * * *"
+  retentionMonths: 12
+  futurePartitions: 3
+  legacyGraceMonths: 1
+  resources: {}
+
 podAnnotations: {}
 podLabels: {}
 nodeSelector: {}
