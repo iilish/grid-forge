@@ -27,7 +27,7 @@ concurrency:
 env:
   IMAGE: ghcr.io/${{ github.repository }}
   PROOF_IMAGE: ghcr.io/${{ github.repository }}-proof
-  COSIGN_VERSION: v3.1.6
+  COSIGN_VERSION: v3.1.7
   CRANE_VERSION: v0.22.1
   SYFT_VERSION: v1.57.2
   TRIVY_VERSION: v0.76.2
@@ -62,7 +62,7 @@ jobs:
 
       - uses: actions/setup-go@v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
 
       - name: Install Syft and Crane
@@ -200,7 +200,7 @@ jobs:
 
       - uses: actions/setup-go@v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
 
       - name: Install Syft and Crane
@@ -330,7 +330,7 @@ jobs:
 
       - uses: actions/setup-go@v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
 
       - name: Install Crane
@@ -397,7 +397,7 @@ jobs:
 
       - uses: actions/setup-go@v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
 
       - name: Install yq

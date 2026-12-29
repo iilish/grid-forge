@@ -13,10 +13,10 @@ RUN --mount=type=cache,id=prove-cargo-registry-${TARGETARCH},target=/usr/local/c
     && cp target/release/gridforge-prove /usr/local/bin/gridforge-prove \
     && cp target/release/gridforge-simulator /usr/local/bin/gridforge-simulator
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm AS tools
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS tools
 
 ARG TARGETARCH
-ARG COSIGN_VERSION=v3.1.6
+ARG COSIGN_VERSION=v3.1.7
 ARG CRANE_VERSION=v0.22.1
 
 RUN mkdir -p /out \
@@ -36,7 +36,7 @@ FROM debian:bookworm-slim
 
 ARG TARGETARCH
 ARG BUILD_SHA=dev
-ARG KUBECTL_VERSION=v1.37.3
+ARG KUBECTL_VERSION=v1.38.0
 
 LABEL org.opencontainers.image.source="https://github.com/iilish/grid-forge" \
       org.opencontainers.image.title="gridforge-proof" \
